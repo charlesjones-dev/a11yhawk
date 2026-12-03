@@ -23,10 +23,10 @@ jobs:
       # Check out your repository (only needed if you scan a locally served build).
       - uses: actions/checkout@v4
 
-      # Node 22 LTS. a11yhawk requires Node >= 20.
+      # a11yhawk requires Node >= 24.
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
 
       # Install a11yhawk so its binary is available. This puts `a11yhawk` on PATH,
       # and the `npx a11yhawk` calls below resolve to it without re-downloading.

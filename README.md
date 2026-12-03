@@ -43,7 +43,7 @@ Runs entirely on your own infrastructure. No accounts, no telemetry, no phone-ho
 
 ## Requirements
 
-- Node.js >= 20 (ESM-only package; use `import`)
+- Node.js >= 24 (ESM-only package; use `import`)
 - Chromium for Playwright (one-time): `npx playwright install chromium` from a project with a11yhawk installed, or `npx playwright@1.65.0 install chromium` from anywhere else (browser downloads are pinned per Playwright version, and an unpinned `npx playwright` outside a project resolves the registry's latest)
 - For LLM mode: an API key for [OpenRouter](https://openrouter.ai/) or any OpenAI-compatible endpoint, or an Anthropic API key to call the Claude API directly (see [Anthropic provider](#anthropic-provider)). You bring your own key and pay your own token costs; A11yHawk adds nothing on top.
 
@@ -385,7 +385,7 @@ The CLI reads these as fallbacks; an explicit flag always wins. The library itse
 
 ### `doctor`
 
-`a11yhawk doctor` verifies that a scan can run at all: Node.js >= 20, a usable Playwright Chromium (it prints the version-pinned `npx playwright@<version> install chromium` command matching its bundled Playwright when that is what is missing), and a resolvable Lighthouse CLI. It also reports whether an API key is configured and which provider `A11YHAWK_PROVIDER` selects, both informational only since Lighthouse-only mode needs neither. It exits `0` when Lighthouse-only scanning is possible and `3` otherwise, so it doubles as a CI preflight.
+`a11yhawk doctor` verifies that a scan can run at all: Node.js >= 24, a usable Playwright Chromium (it prints the version-pinned `npx playwright@<version> install chromium` command matching its bundled Playwright when that is what is missing), and a resolvable Lighthouse CLI. It also reports whether an API key is configured and which provider `A11YHAWK_PROVIDER` selects, both informational only since Lighthouse-only mode needs neither. It exits `0` when Lighthouse-only scanning is possible and `3` otherwise, so it doubles as a CI preflight.
 
 ### CI example
 
@@ -400,7 +400,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
       - run: npx playwright@1.65.0 install --with-deps chromium
       # Ubuntu runners block the user namespaces that Chromium's sandbox needs.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -521,7 +521,7 @@ Found a vulnerability? Please open a GitHub security advisory rather than a publ
 
 Everything above applies; this section is deliberately compact and exact.
 
-- Package: `a11yhawk` (npm). ESM only. Node >= 20. Requires Chromium: `npx playwright@1.65.0 install chromium` (pin matches the bundled Playwright; unpinned is fine only inside a project that has a11yhawk installed).
+- Package: `a11yhawk` (npm). ESM only. Node >= 24. Requires Chromium: `npx playwright@1.65.0 install chromium` (pin matches the bundled Playwright; unpinned is fine only inside a project that has a11yhawk installed).
 - Exports: `scan`, `A11yHawkEngine`, `renderHtmlReport`, `renderSarifReport`, `ScanError`, `createLogger`, `DEFAULT_MODEL`, `DEFAULT_ANTHROPIC_MODEL`, plus all types (`ScanOptions`, `EngineOptions`, `ScanReport`, `StructuredScanOutput`, `AccessibilityIssue`, ...). Full `.d.ts` shipped.
 - Minimal complete program:
 

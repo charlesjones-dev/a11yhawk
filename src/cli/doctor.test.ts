@@ -24,12 +24,12 @@ describe('runDoctor', () => {
 
   it('reports all four checks and returns a valid exit code', async () => {
     const { code, output } = await captureDoctor({});
-    expect(output).toContain('Node.js >= 20');
+    expect(output).toContain('Node.js >= 24');
     expect(output).toContain('Playwright Chromium');
     expect(output).toContain('Lighthouse CLI');
     expect(output).toContain('LLM API key');
-    // Node is guaranteed >= 20 in the test runner, so its check must pass.
-    expect(output).toMatch(/\[ok\] Node\.js >= 20/);
+    // Node is guaranteed >= 24 in the test runner, so its check must pass.
+    expect(output).toMatch(/\[ok\] Node\.js >= 24/);
     expect([0, 3]).toContain(code);
   });
 
