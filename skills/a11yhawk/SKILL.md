@@ -2,7 +2,7 @@
 name: a11yhawk
 description: Run WCAG accessibility scans of web pages with a11yhawk, the open-source, self-hostable scan engine (Playwright capture, Lighthouse audits, optional bring-your-own-key LLM analysis). Use when asked to audit a URL, page, localhost app or staging site for accessibility (a11y) or WCAG 2.0, 2.1 or 2.2 issues, to add an accessibility check or score gate to CI, to produce accessibility reports (JSON, markdown, HTML, SARIF), or to use the a11yhawk CLI (npx a11yhawk), its doctor or serve commands, or its Node.js library (scan, A11yHawkEngine). Lighthouse-only scans need no API key.
 license: Apache-2.0
-compatibility: Requires Node.js 20 or later, network access to the scanned page, and a one-time Playwright Chromium download. LLM mode also needs an OpenRouter, OpenAI-compatible or Anthropic API key.
+compatibility: Requires Node.js 24 or later, network access to the scanned page, and a one-time Playwright Chromium download. LLM mode also needs an OpenRouter, OpenAI-compatible or Anthropic API key.
 metadata:
   homepage: https://github.com/charlesjones-dev/a11yhawk
   package: a11yhawk
@@ -107,7 +107,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
       - run: npm install --no-save a11yhawk
       - run: npx playwright install --with-deps chromium
       # Ubuntu runners block the user namespaces that Chromium's sandbox needs.

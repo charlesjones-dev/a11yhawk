@@ -32,15 +32,15 @@ interface DoctorCheck {
   informational?: boolean;
 }
 
-/** Node.js must be >= 20 (the package's declared engine). */
+/** Node.js must be >= 24 (the package's declared engine). */
 function checkNode(): DoctorCheck {
   const major = Number(process.versions.node.split('.')[0] ?? '0');
-  const ok = major >= 20;
+  const ok = major >= 24;
   return {
-    name: 'Node.js >= 20',
+    name: 'Node.js >= 24',
     ok,
     detail: `found ${process.versions.node}`,
-    fix: ok ? undefined : 'Install Node.js 20 or newer.',
+    fix: ok ? undefined : 'Install Node.js 24 or newer.',
   };
 }
 

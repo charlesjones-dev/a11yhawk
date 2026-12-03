@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 > **Pre-1.0 versioning.** While a11yhawk is in `0.x`, the public API is still stabilizing: breaking changes may ride minor version bumps (for example `0.1.0` to `0.2.0`) up until `1.0.0`. Patch releases (`0.1.0` to `0.1.1`) stay backward compatible. If you depend on the API surface, pin a minor range. `1.0.0` ships once the API has stabilized against real adoption.
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking: a11yhawk now requires Node.js 24 or later** (was 20). Official Node.js 20 and 22 builds ship OpenSSL 3.0, which has no ML-KEM. On those versions, a11yhawk's own TLS connections, such as the LLM API calls, never offer post-quantum key exchange (X25519MLKEM768). Node.js 24 ships OpenSSL 3.5, which offers it by default. Node.js 20 also reached end of life in April 2026. `engines.node` is now `>=24`, `a11yhawk doctor` fails its Node.js check on older versions, and CI tests Node.js 24 only. npm only warns (`EBADENGINE`) on an older Node.js unless `engine-strict` is set, but versions below 24 are no longer tested or supported.
+
 ## [0.9.0] - 2026-11-08
 
 ### Added
