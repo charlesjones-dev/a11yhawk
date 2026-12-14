@@ -69,5 +69,8 @@
     "openai": "^4.104.0",
     "playwright": "~1.65.0",
     "sharp": "^0.35.6"
+  },
+  "overrides": {
+    "vite": "^8.3.7"
   }
 }
