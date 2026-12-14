@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 > **Pre-1.0 versioning.** While a11yhawk is in `0.x`, the public API is still stabilizing: breaking changes may ride minor version bumps (for example `0.1.0` to `0.2.0`) up until `1.0.0`. Patch releases (`0.1.0` to `0.1.1`) stay backward compatible. If you depend on the API surface, pin a minor range. `1.0.0` ships once the API has stabilized against real adoption.
 
+## [Unreleased]
+
+### Security
+
+- **sharp 0.35.6 with libvips 8.18.8** (was 0.34.5 with libvips 8.17.3). sharp 0.34.5 bundles libvips, libheif and librsvg versions with known vulnerabilities: [GHSA-f88m-g3jw-g9cj](https://github.com/advisories/GHSA-f88m-g3jw-g9cj), [GHSA-rgj7-g3m4-5g8c](https://github.com/advisories/GHSA-rgj7-g3m4-5g8c) and [GHSA-wq5f-xc86-pv6w](https://github.com/advisories/GHSA-wq5f-xc86-pv6w). The engine gives sharp only two kinds of input: the PNG screenshot that Chromium captures, and the SVG overlay that the engine builds for annotations. `sharp` is now `^0.35.6`. The a11yhawk API does not change.
+
 ## [0.10.0] - 2026-12-03
 
 ### Changed
