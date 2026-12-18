@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 > **Pre-1.0 versioning.** While a11yhawk is in `0.x`, the public API is still stabilizing: breaking changes may ride minor version bumps (for example `0.1.0` to `0.2.0`) up until `1.0.0`. Patch releases (`0.1.0` to `0.1.1`) stay backward compatible. If you depend on the API surface, pin a minor range. `1.0.0` ships once the API has stabilized against real adoption.
 
+## [Unreleased]
+
+### Security
+
+- **Lockfile updates for `ws` and `brace-expansion`.** `ws` is now 8.23.2 and 7.5.15 (was 8.21.1 and 7.5.13), which fixes [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr), a memory exhaustion DoS through automatic pong replies. `brace-expansion` is now 2.1.8 under Lighthouse (was 2.1.2), which fixes several DoS advisories in brace expansion. These versions sit in the lockfile, so they reach the Docker image and CI. npm installs already resolve the fixed versions from the parents' ranges. The a11yhawk API does not change.
+
 ## [0.10.1] - 2026-12-17
 
 ### Security
