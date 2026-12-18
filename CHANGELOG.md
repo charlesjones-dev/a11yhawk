@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **Docker image runs Node.js 24.24.0 LTS** (was Node.js 26.13.0). The Playwright base image installs Node.js from NodeSource, and its 26.13.0 has [CVE-2026-143945](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability), a critical memory corruption bug in V8's `JSON.parse()`. The image now removes that Node.js and copies in Node.js 24.24.0 from the official `node` image, pinned by version and digest. Node.js 24 is the version CI tests. The Playwright base image and Chromium do not change. Rebuild or pull the new image, then restart every container that runs the old one.
+- **`engines.node` is now `>=24 <26 || >=26.15.1`** (was `>=24`). npm now warns (`EBADENGINE`) on Node.js 26.0.0 through 26.15.0, which have CVE-2026-143945. Upgrade to Node.js 26.15.1 or later, or use Node.js 24 LTS.
 - **sharp 0.35.6 with libvips 8.18.8** (was 0.34.5 with libvips 8.17.3). sharp 0.34.5 bundles libvips, libheif and librsvg versions with known vulnerabilities: [GHSA-f88m-g3jw-g9cj](https://github.com/advisories/GHSA-f88m-g3jw-g9cj), [GHSA-rgj7-g3m4-5g8c](https://github.com/advisories/GHSA-rgj7-g3m4-5g8c) and [GHSA-wq5f-xc86-pv6w](https://github.com/advisories/GHSA-wq5f-xc86-pv6w). The engine gives sharp only two kinds of input: the PNG screenshot that Chromium captures, and the SVG overlay that the engine builds for annotations. `sharp` is now `^0.35.6`. The a11yhawk API does not change.
 
 ## [0.10.0] - 2026-12-03
