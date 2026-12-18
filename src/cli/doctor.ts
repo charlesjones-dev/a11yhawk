@@ -32,7 +32,7 @@ interface DoctorCheck {
   informational?: boolean;
 }
 
-/** Node.js must be >= 24 (the package's declared engine). */
+/** Node.js must be >= 24, the floor of the package's declared engine range. */
 function checkNode(): DoctorCheck {
   const major = Number(process.versions.node.split('.')[0] ?? '0');
   const ok = major >= 24;
