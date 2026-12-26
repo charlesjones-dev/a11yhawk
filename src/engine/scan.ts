@@ -570,6 +570,7 @@ export class A11yHawkEngine {
       requestFilter: this.requestFilter,
       disableSandbox: this.disableSandbox,
       debug: options.browser?.debug ?? false,
+      logger: this.logger,
     });
   }
 
@@ -716,9 +717,6 @@ export class A11yHawkEngine {
             : 'Running Lighthouse accessibility audit...',
         );
         try {
-          const cdpPort = this.playwright.getCDPPort();
-          if (cdpPort === null) throw new Error('The browser closed before the Lighthouse audit');
-
           // Lighthouse drives its own page, outside the capture context's
           // guard; the browser-level guard checks every request it makes. Audit
           // the guard-validated final URL and re-validate it first, so a target
@@ -739,7 +737,7 @@ export class A11yHawkEngine {
           const rawResult = await lighthouseService.runAudit(
             lighthouseTarget,
             {
-              cdpPort,
+              getCdpPort: () => this.playwright.getCDPPort(),
               categories: lighthouseConfig.categories,
               includeRaw: lighthouseConfig.includeRaw,
             },

@@ -255,8 +255,11 @@ export function buildLighthouseEnv(parentEnv: NodeJS.ProcessEnv): NodeJS.Process
 
 /** Per-run options for a Lighthouse audit. */
 export interface LighthouseRunOptions {
-  /** CDP port of the running Chromium to audit in (from PlaywrightService). */
-  cdpPort: number;
+  /**
+   * CDP port of the Chromium to audit in, or null when it is not running. Called when the
+   * audit starts, because a queued audit can outlive the browser that ran when it was queued.
+   */
+  getCdpPort: () => number | null;
   /**
    * Categories to audit in the single subprocess run. Must include
    * 'accessibility'. Default ['accessibility'].
@@ -323,7 +326,8 @@ export class LighthouseService {
   ): Promise<LighthouseA11yResult> {
     const log = jobLogger || defaultLogger;
     const startTime = Date.now();
-    const cdpPort = options.cdpPort;
+    const cdpPort = options.getCdpPort();
+    if (cdpPort === null) throw new LighthouseAuditError('The browser closed before the Lighthouse audit');
     // A performance trace needs more headroom than a DOM-only accessibility
     // pass; raise the floor rather than exposing a per-scan timeout option.
     const timeoutMs = categories.includes('performance')

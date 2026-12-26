@@ -267,7 +267,7 @@ const engine = new A11yHawkEngine({
 - Any other refused request is aborted, like an ad blocker would. Hosts refused by the capture's own guard are listed in `report.filteredRequests`. Refusals that only the browser-wide guard sees, such as those on Lighthouse's page, are logged.
 - The filter may return a promise. The engine caches nothing, and capture pages run each request through it twice (the context guard and the browser-wide guard), so cache slow lookups yourself.
 - A thrown error or rejected promise counts as a refusal. Catch errors inside the filter if it should fail open.
-- The filter never sees WebSocket connections. The egress proxy still refuses the ones that lead to a private address (see [Security](#security)).
+- The filter never sees WebSocket connections. Unless `allowPrivateNetworks` is set, the egress proxy still refuses the ones that lead to a private address (see [Security](#security)).
 
 ### Error handling
 

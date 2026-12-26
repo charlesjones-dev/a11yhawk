@@ -1,8 +1,10 @@
 import { chromium } from 'playwright';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { ScanHeader } from '../types.js';
 import { EgressProxy } from './egress-proxy.js';
 import { ANTHROPIC_TILE_DIMENSION, getMaxImageDimension, PlaywrightService } from './playwright.js';
+import { BlockedRequestError } from './request-guard.js';
 
 describe('getMaxImageDimension', () => {
   it('gives the Anthropic provider its own tile size whatever the model id looks like', () => {
@@ -191,6 +193,8 @@ describe('PlaywrightService initialize', () => {
     expect(chromium.launchServer).toHaveBeenCalledTimes(1);
 
     browser.isConnected.mockReturnValueOnce(false);
+    expect(service.getCDPPort()).toBeNull();
+    browser.isConnected.mockReturnValueOnce(false);
     await service.initialize();
     expect(chromium.launchServer).toHaveBeenCalledTimes(2);
     expect(close).toHaveBeenCalledTimes(1);
@@ -202,18 +206,46 @@ describe('PlaywrightService initialize', () => {
     const { browser, finish } = stubPendingLaunch();
     finish();
     const context = { newPage: vi.fn().mockRejectedValue(new Error('stubbed page')), close: vi.fn() };
+    const badHeaders = [null] as unknown as ScanHeader[];
     browser.newContext.mockRejectedValueOnce(new Error('stubbed context')).mockResolvedValue(context);
     const service = new PlaywrightService();
     service.setConcurrency(1);
     const setTimer = vi.spyOn(globalThis, 'setTimeout');
 
-    // With one slot, a leaked slot would keep the second and third calls waiting.
+    // With one slot, a leaked slot would keep the next call waiting.
+    await expect(
+      service.analyzePage('https://example.com/', 'test/model', undefined, undefined, badHeaders),
+    ).rejects.toThrow(TypeError);
     await expect(service.analyzePage('https://example.com/', 'test/model')).rejects.toThrow('stubbed context');
     await expect(service.analyzePage('https://example.com/', 'test/model')).rejects.toThrow('stubbed page');
     await expect(service.analyzePage('https://example.com/', 'test/model')).rejects.toThrow('stubbed page');
     expect(context.close).toHaveBeenCalledTimes(2);
     // A timer left running would reject 90 seconds later with nothing to handle it.
     expect(setTimer.mock.calls.filter(([, delay]) => delay === 90_000)).toHaveLength(0);
+    await service.cleanup();
+  });
+
+  it('names the cause of a proxy failure, and leaves other errors that quote its name alone', async () => {
+    const { browser, finish } = stubPendingLaunch();
+    finish();
+    const goto = vi.fn();
+    const page = { addInitScript: vi.fn(), on: vi.fn(), goto, mainFrame: vi.fn() };
+    const context = { newPage: async () => page, route: vi.fn(), on: vi.fn(), close: vi.fn() };
+    browser.newContext.mockResolvedValue(context);
+    const failure = vi.spyOn(EgressProxy.prototype, 'failureFor');
+    const service = new PlaywrightService();
+    const url = 'https://site.test/?net::ERR_SOCKS_CONNECTION_FAILED';
+    const capture = (netError: string) => {
+      goto.mockRejectedValue(new Error(`page.goto: net::${netError} at ${url}`));
+      return service.analyzePage(url, 'test/model');
+    };
+
+    failure.mockReturnValue({ blocked: true, netError: 'ERR_CONNECTION_FAILED' });
+    await expect(capture('ERR_SOCKS_CONNECTION_FAILED')).rejects.toThrow(BlockedRequestError);
+    await expect(capture('ERR_CERT_DATE_INVALID')).rejects.toThrow('page.goto: net::ERR_CERT_DATE_INVALID at');
+
+    failure.mockReturnValue({ blocked: false, netError: 'ERR_NAME_NOT_RESOLVED' });
+    await expect(capture('ERR_SOCKS_CONNECTION_FAILED')).rejects.toThrow('page.goto: net::ERR_NAME_NOT_RESOLVED at');
     await service.cleanup();
   });
 });

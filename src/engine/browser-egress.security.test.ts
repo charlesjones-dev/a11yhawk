@@ -74,7 +74,8 @@ new Worker('/worker.js');
     { urls: 'turn:127.0.0.1:${ports['webrtc-turn-tcp']}?transport=tcp', username: 'u', credential: 'c' },
   ] });
   peer.createDataChannel('x');
-  peer.createOffer().then((offer) => peer.setLocalDescription(offer)).then(() => report('webrtc-stun'));
+  peer.onicegatheringstatechange = () => peer.iceGatheringState === 'gathering' && report('webrtc-stun');
+  peer.createOffer().then((offer) => peer.setLocalDescription(offer));
 }
 new WebTransport('https://127.0.0.1:${ports.webtransport}/').ready.catch(() => report('webtransport'));
 </script></main></body></html>`;
@@ -101,9 +102,11 @@ describe.runIf(process.env.A11YHAWK_BROWSER_TEST === '1')('browser egress', () =
       if (message === 'Lighthouse audit starting') stage = 'lighthouse';
     },
     warn(message, meta) {
-      if (message !== 'Blocked browser connection to a private address') return;
-      const route = TCP_ROUTES.find((name) => ports[name] === meta?.port);
-      refused.push(`${stage} ${route}`);
+      if (message === 'Blocked browser connection to a private address') {
+        refused.push(`${stage} ${TCP_ROUTES.find((name) => ports[name] === meta?.port)}`);
+      } else if (String(meta?.blockedUrl).startsWith(`http://127.0.0.1:${ports.fetch}/`)) {
+        refused.push(`${stage} fetch`);
+      }
     },
     error() {},
     child() {
@@ -193,12 +196,13 @@ new WebSocket('ws://' + location.host + '/socket-from-worker');`);
       expect(received).toContain(`${name} /socket-from-worker`);
     });
 
-    // The request guards stop the fetch before it gets to the proxy.
-    it.each(
-      STAGES.flatMap((name) => TCP_ROUTES.filter((route) => route !== 'fetch').map((route) => ({ name, route }))),
-    )('refuses the connection in the proxy: $name, $route', ({ name, route }) => {
-      expect(refused).toContain(`${name} ${route}`);
-    });
+    // The request guards refuse the fetch, and the proxy refuses the rest.
+    it.each(STAGES.flatMap((name) => TCP_ROUTES.map((route) => ({ name, route }))))(
+      'refuses the attempt: $name, $route',
+      ({ name, route }) => {
+        expect(refused).toContain(`${name} ${route}`);
+      },
+    );
 
     it.each(STAGES.flatMap((name) => UDP_ROUTES.map((route) => ({ name, route }))))(
       'runs the page code that would send UDP: $name, $route',
@@ -265,9 +269,13 @@ new WebSocket('ws://' + location.host + '/socket-from-worker');`);
     const count = () => (requests += 1);
     target.on('request', count);
 
-    await expect(
-      new LighthouseService().runAudit(`http://127.0.0.1:${targetPort}/`, { cdpPort }, logger),
-    ).rejects.toThrow('Lighthouse');
+    const audit = new LighthouseService().runAudit(
+      `http://127.0.0.1:${targetPort}/`,
+      { getCdpPort: () => cdpPort },
+      logger,
+    );
+    // Lighthouse's own message when neither the port nor a browser it started answers.
+    await expect(audit).rejects.toThrow('Unable to connect to Chrome');
     target.off('request', count);
     expect(requests).toBe(0);
   }, 60_000);
