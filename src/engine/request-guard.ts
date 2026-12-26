@@ -466,6 +466,11 @@ export async function installRequestGuard(
   };
 }
 
+export interface BrowserRequestGuardOptions extends RequestGuardOptions {
+  /** Headers to send to `url` in place of `headers`, or undefined to change nothing. */
+  resolveHeaders?: (url: string, headers: Record<string, string>) => Record<string, string> | undefined;
+}
+
 /**
  * Guard every request the BROWSER makes, whichever client opened the page. Lighthouse
  * connects over the CDP port and audits in a page of its own, outside every context
@@ -477,20 +482,25 @@ export async function installRequestGuard(
  * Context routes see each request first, so for capture and annotation pages this repeats
  * the context guard's check and leaves its violation handling unchanged. Only http(s) is
  * checked; other schemes never reach the network from a page. WebSocket connections are not
- * intercepted here either. Install only in the default posture. `options.requestFilter`, when
- * set, applies to every request here too, so it also covers Lighthouse's page.
+ * intercepted here either. `options.requestFilter`, when set, applies to every request here
+ * too, so it also covers Lighthouse's page. `options.allowPrivateNetworks` permits private
+ * targets, as in installRequestGuard; install the guard in that posture too, because custom
+ * scan headers need it.
+ *
+ * `options.resolveHeaders` decides the final headers of an allowed request, on every redirect
+ * hop (ScopedHeaders.resolve in scoped-headers.ts).
  */
 export async function installBrowserRequestGuard(
   session: CDPSession,
   log: Logger,
-  options: Pick<RequestGuardOptions, 'requestFilter'> = {},
+  options: BrowserRequestGuardOptions = {},
 ): Promise<void> {
-  const { requestFilter } = options;
+  const { allowPrivateNetworks, requestFilter, resolveHeaders } = options;
   session.on('Fetch.requestPaused', ({ requestId, request }) => {
     const url = request.url;
     const isHttp = url.startsWith('http:') || url.startsWith('https:');
     const check: Promise<TargetVerdict> = isHttp
-      ? checkRequestTarget(url, { requestFilter }).catch((error: unknown) => ({
+      ? checkRequestTarget(url, { allowPrivateNetworks, requestFilter }).catch((error: unknown) => ({
           allowed: false,
           reason: `request guard error (${error instanceof Error ? error.message : String(error)})`,
         }))
@@ -499,7 +509,15 @@ export async function installBrowserRequestGuard(
     void check
       .then(async (verdict) => {
         if (verdict.allowed) {
-          await session.send('Fetch.continueRequest', { requestId });
+          const resolved = resolveHeaders?.(url, request.headers);
+          // `headers` replaces the whole list. Cookie stays out of it, because Chromium
+          // adds the cookies for this URL from its own store.
+          const headers =
+            resolved &&
+            Object.entries(resolved)
+              .filter(([name]) => name.toLowerCase() !== 'cookie')
+              .map(([name, value]) => ({ name, value }));
+          await session.send('Fetch.continueRequest', headers ? { requestId, headers } : { requestId });
           return;
         }
         log.warn('Blocked browser request to disallowed target', {
@@ -509,6 +527,12 @@ export async function installBrowserRequestGuard(
           filtered: verdict.filtered ?? false,
         });
         await session.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+      })
+      .catch(async () => {
+        // Fail the request rather than leave it paused, for example when Chromium refuses a
+        // header value. The error can quote that value, so it is not logged.
+        log.debug('Could not continue a paused browser request', { url });
+        await session.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
       })
       .catch(() => {
         // The request finished or the browser closed while the check ran.

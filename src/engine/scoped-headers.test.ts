@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { BrowserContext } from 'playwright';
 
 import type { ScanHeader } from '../types.js';
-import { installScopedHeaders, isTargetOrigin, partitionScanHeaders } from './scoped-headers.js';
+import { installScopedHeaders, isTargetOrigin, partitionScanHeaders, ScopedHeaders } from './scoped-headers.js';
 
 const TARGET = 'https://app.example.com/dashboard';
 
@@ -23,11 +23,20 @@ function createMockContext() {
       routeHandler = handler;
     }),
     addCookies: vi.fn().mockResolvedValue(undefined),
+    once: vi.fn(),
   };
+  const scopedHeaders = new ScopedHeaders();
   return {
     context,
+    scopedHeaders,
+    /** Fire the listener the module registered for the context's close event. */
+    close: () => {
+      const [event, listener] = context.once.mock.calls[0] as [string, () => void];
+      expect(event).toBe('close');
+      listener();
+    },
     install: (headers: ScanHeader[] | undefined) =>
-      installScopedHeaders(context as unknown as BrowserContext, TARGET, headers),
+      installScopedHeaders(context as unknown as BrowserContext, TARGET, headers, scopedHeaders),
     /** Route one request and return the headers it would be sent with (undefined = unchanged). */
     routeRequest: async (url: string) => {
       const route = {
@@ -96,12 +105,19 @@ describe('installScopedHeaders', () => {
     expect(env.context.addCookies).toHaveBeenCalledWith([{ name: 'session', value: 'secret-session', url: TARGET }]);
   });
 
-  it('adds the headers to same-origin requests', async () => {
+  it('adds the headers to same-origin requests, as placeholders that resolve to the values', async () => {
     const env = createMockContext();
     await env.install(HEADERS);
 
-    const sent = await env.routeRequest('https://app.example.com/api/data');
-    expect(sent).toEqual({ accept: '*/*', authorization: 'Bearer secret-token', 'x-api-key': 'secret-key' });
+    const url = 'https://app.example.com/api/data';
+    const routed = await env.routeRequest(url);
+    expect(Object.keys(routed ?? {})).toEqual(['accept', 'authorization', 'x-api-key']);
+    expect(JSON.stringify(routed)).not.toContain('secret');
+    expect(env.scopedHeaders.resolve(url, routed ?? {})).toEqual({
+      accept: '*/*',
+      authorization: 'Bearer secret-token',
+      'x-api-key': 'secret-key',
+    });
   });
 
   it('does not add the headers to third-party or other-origin requests', async () => {
@@ -118,10 +134,62 @@ describe('installScopedHeaders', () => {
     }
   });
 
+  it('forgets the values when the context closes', async () => {
+    const env = createMockContext();
+    await env.install(HEADERS);
+    const routed = (await env.routeRequest(TARGET)) ?? {};
+
+    env.close();
+    expect(env.scopedHeaders.resolve(TARGET, routed)).toBeUndefined();
+  });
+
   it('registers no route when only cookies are given', async () => {
     const env = createMockContext();
     await env.install([{ type: 'cookie', key: 'session', value: 's' }]);
     expect(env.context.route).not.toHaveBeenCalled();
     expect(env.context.addCookies).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ScopedHeaders', () => {
+  const OTHER = 'https://other.example.net/';
+  const SCOPE = { origin: 'https://app.example.com', headers: { 'x-api-key': 'k1' } };
+
+  it('puts the value in on the target origin, whatever the case of the name', () => {
+    const scoped = new ScopedHeaders();
+    const placeholder = scoped.add(SCOPE);
+    expect(scoped.resolve(TARGET, { Accept: '*/*', 'X-Api-Key': placeholder })).toEqual({
+      Accept: '*/*',
+      'X-Api-Key': 'k1',
+    });
+  });
+
+  it('leaves the header out for another scheme, host, or port', () => {
+    const scoped = new ScopedHeaders();
+    const placeholder = scoped.add(SCOPE);
+    for (const url of [
+      OTHER,
+      'http://app.example.com/',
+      'https://www.app.example.com/',
+      'https://app.example.com:8443/',
+    ]) {
+      expect(scoped.resolve(url, { accept: '*/*', 'x-api-key': placeholder })).toEqual({ accept: '*/*' });
+    }
+  });
+
+  it('changes nothing on a request without a placeholder, even with an equal name and value', () => {
+    const scoped = new ScopedHeaders();
+    scoped.add(SCOPE);
+    expect(scoped.resolve(OTHER, { 'x-api-key': 'k1' })).toBeUndefined();
+    expect(scoped.resolve(TARGET, { accept: '*/*' })).toBeUndefined();
+  });
+
+  it('keeps concurrent scans apart when they use the same header and value', () => {
+    const scoped = new ScopedHeaders();
+    const one = scoped.add({ origin: 'https://one.example.com', headers: { 'x-api-key': 'k1' } });
+    const two = scoped.add({ origin: 'https://two.example.com', headers: { 'x-api-key': 'k1' } });
+    expect(scoped.resolve('https://two.example.com/', { 'x-api-key': one })).toEqual({});
+    expect(scoped.resolve('https://one.example.com/', { 'x-api-key': two })).toEqual({});
+    expect(scoped.resolve('https://two.example.com/', { 'x-api-key': two })).toEqual({ 'x-api-key': 'k1' });
   });
 });

@@ -54,3 +54,76 @@ describe('PlaywrightService Chromium sandbox', () => {
     expect(options?.args).toContain('--no-sandbox');
   });
 });
+
+describe('PlaywrightService initialize', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('shares one launch between concurrent callers, and launches again after a failure', async () => {
+    const launchServer = vi.spyOn(chromium, 'launchServer').mockRejectedValue(new Error('stubbed launch'));
+    const service = new PlaywrightService();
+
+    const results = await Promise.allSettled([service.initialize(), service.initialize()]);
+    expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected']);
+    expect(launchServer).toHaveBeenCalledTimes(1);
+
+    await expect(service.initialize()).rejects.toThrow('stubbed launch');
+    expect(launchServer).toHaveBeenCalledTimes(2);
+  });
+
+  /** Stub a launch that stays pending until `finish` is called. */
+  function stubPendingLaunch() {
+    const server = { wsEndpoint: () => 'ws://stub', close: vi.fn().mockResolvedValue(undefined) };
+    const browser = {
+      close: vi.fn().mockResolvedValue(undefined),
+      newBrowserCDPSession: async () => ({ on: vi.fn(), send: vi.fn().mockResolvedValue({}) }),
+    };
+    let finish: () => void = () => {};
+    const launched = new Promise<void>((resolve) => (finish = resolve));
+    vi.spyOn(chromium, 'launchServer').mockImplementation(async () => {
+      await launched;
+      return server as unknown as Awaited<ReturnType<typeof chromium.launchServer>>;
+    });
+    const connect = vi
+      .spyOn(chromium, 'connect')
+      .mockResolvedValue(browser as unknown as Awaited<ReturnType<typeof chromium.connect>>);
+    return { server, browser, connect, finish };
+  }
+
+  it('closes a browser that was still launching when cleanup was called', async () => {
+    const { server, browser, finish } = stubPendingLaunch();
+    const service = new PlaywrightService();
+
+    const launch = service.initialize();
+    const cleanup = service.cleanup();
+    finish();
+    await Promise.all([launch, cleanup]);
+
+    expect(browser.close).toHaveBeenCalledTimes(1);
+    expect(server.close).toHaveBeenCalledTimes(1);
+    expect(service.getCDPPort()).toBeNull();
+  });
+
+  it('closes the browser server when connecting to it fails', async () => {
+    const { server, connect, finish } = stubPendingLaunch();
+    connect.mockRejectedValue(new Error('stubbed connect'));
+    finish();
+    const service = new PlaywrightService();
+
+    await expect(service.acquireBrowser()).rejects.toThrow('stubbed connect');
+    expect(server.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count a failed acquire, so the last release still closes the browser', async () => {
+    const { browser, connect, finish } = stubPendingLaunch();
+    connect.mockRejectedValueOnce(new Error('stubbed connect'));
+    finish();
+    const service = new PlaywrightService();
+
+    await expect(service.acquireBrowser()).rejects.toThrow('stubbed connect');
+    await service.acquireBrowser();
+    await service.releaseBrowser();
+    expect(browser.close).toHaveBeenCalledTimes(1);
+  });
+});
