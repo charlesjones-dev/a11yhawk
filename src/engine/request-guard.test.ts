@@ -586,9 +586,9 @@ describe('Request Guard — installBrowserRequestGuard', () => {
       session: session as any,
       sent,
       /** Pause one request and wait for the guard's continue/fail command. */
-      async pause(url: string) {
+      async pause(url: string, headers: Record<string, string> = {}) {
         settled = new Promise<void>((resolve) => (settle = resolve));
-        listeners.get('Fetch.requestPaused')?.({ requestId: 'r1', request: { url } });
+        listeners.get('Fetch.requestPaused')?.({ requestId: 'r1', request: { url, headers } });
         await settled;
         return sent[sent.length - 1];
       },
@@ -647,6 +647,66 @@ describe('Request Guard — installBrowserRequestGuard', () => {
     });
     expect((await fake.pause('https://cdn.bad.test/x.js'))?.method).toBe('Fetch.failRequest');
     expect((await fake.pause('https://cdn.good.test/x.js'))?.method).toBe('Fetch.continueRequest');
+  });
+
+  it('continues a request with the resolved headers, and leaves Cookie to Chromium', async () => {
+    const fake = fakeBrowserSession();
+    await installBrowserRequestGuard(fake.session, mockLogger, {
+      resolveHeaders: (url, headers) =>
+        url.startsWith('https://target.example.net/') ? { ...headers, 'X-Api-Key': 'k1' } : undefined,
+    });
+    const headers = { Accept: '*/*', Cookie: 'a=1' };
+
+    expect(await fake.pause('https://target.example.net/', headers)).toEqual({
+      method: 'Fetch.continueRequest',
+      params: {
+        requestId: 'r1',
+        headers: [
+          { name: 'Accept', value: '*/*' },
+          { name: 'X-Api-Key', value: 'k1' },
+        ],
+      },
+    });
+    expect(await fake.pause('https://example.com/', headers)).toEqual({
+      method: 'Fetch.continueRequest',
+      params: { requestId: 'r1' },
+    });
+  });
+
+  it('fails a request whose headers cannot be resolved instead of leaving it paused', async () => {
+    const fake = fakeBrowserSession();
+    await installBrowserRequestGuard(fake.session, mockLogger, {
+      resolveHeaders: () => {
+        throw new Error('resolver failed');
+      },
+    });
+    expect(await fake.pause('https://example.com/')).toEqual({
+      method: 'Fetch.failRequest',
+      params: { requestId: 'r1', errorReason: 'Failed' },
+    });
+  });
+
+  it('fails a request that Chromium refuses to continue, without logging the refusal', async () => {
+    const fake = fakeBrowserSession();
+    const send = fake.session.send;
+    fake.session.send = async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'Fetch.continueRequest') throw new Error('Invalid header: secret-value');
+      return send(method, params);
+    };
+    await installBrowserRequestGuard(fake.session, mockLogger);
+
+    expect((await fake.pause('https://example.com/'))?.method).toBe('Fetch.failRequest');
+    expect(JSON.stringify(vi.mocked(mockLogger.debug).mock.calls)).not.toContain('secret-value');
+  });
+
+  it('permits private targets with allowPrivateNetworks and still applies the request filter', async () => {
+    const fake = fakeBrowserSession();
+    await installBrowserRequestGuard(fake.session, mockLogger, {
+      allowPrivateNetworks: true,
+      requestFilter: (url) => ({ allowed: url.hostname !== '10.0.0.6' }),
+    });
+    expect((await fake.pause('http://10.0.0.5/'))?.method).toBe('Fetch.continueRequest');
+    expect((await fake.pause('http://10.0.0.6/'))?.method).toBe('Fetch.failRequest');
   });
 
   it('lets non-http(s) schemes through without a check', async () => {

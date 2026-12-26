@@ -6,7 +6,7 @@ import type { Logger } from '../logger/index.js';
 import { createLogger } from '../logger/index.js';
 import { installBrowserRequestGuard, installRequestGuard } from './request-guard.js';
 import type { FilteredRequest, RequestFilter } from './request-guard.js';
-import { installScopedHeaders } from './scoped-headers.js';
+import { installScopedHeaders, ScopedHeaders } from './scoped-headers.js';
 
 /**
  * Allocate a free TCP port by opening an ephemeral listener and reading back
@@ -287,6 +287,7 @@ export interface PlaywrightServiceOptions {
 export class PlaywrightService {
   private browser: Browser | null = null;
   private browserServer: BrowserServer | null = null;
+  private launching: Promise<void> | null = null;
   private cdpPort: number | null = null;
   private browserRefCount = 0;
   private activeAnalyses = 0;
@@ -295,6 +296,7 @@ export class PlaywrightService {
   private readonly debug: boolean;
   private readonly allowPrivateNetworks: boolean;
   private readonly requestFilter: RequestFilter | undefined;
+  private readonly scopedHeaders = new ScopedHeaders();
 
   constructor(options: PlaywrightServiceOptions = {}) {
     // Default concurrency - will be overridden by setConcurrency() after MongoDB config loads
@@ -344,65 +346,76 @@ export class PlaywrightService {
   // Promise-based queue instead of polling for concurrency control
   private waitingQueue: Array<() => void> = [];
 
-  async initialize(jobLogger?: Logger) {
-    const log = jobLogger || defaultLogger;
+  /** Launch the shared browser unless it runs already. Concurrent callers share one launch. */
+  async initialize(jobLogger?: Logger): Promise<void> {
+    if (this.browser) return;
+    this.launching ??= this.launchBrowser(jobLogger || defaultLogger).finally(() => {
+      this.launching = null;
+    });
+    await this.launching;
+  }
 
-    if (!this.browser) {
-      // Allocate an explicit CDP port so Lighthouse can reconnect to this same
-      // Chromium instead of spawning a second one. Chrome listens for CDP on
-      // this port alongside Playwright's own protocol on the WebSocket endpoint.
-      this.cdpPort = await getFreePort();
+  /** Publishes the browser last, so no scan can use one whose request guard is not installed. */
+  private async launchBrowser(log: Logger): Promise<void> {
+    // Allocate an explicit CDP port so Lighthouse can reconnect to this same
+    // Chromium instead of spawning a second one. Chrome listens for CDP on
+    // this port alongside Playwright's own protocol on the WebSocket endpoint.
+    const cdpPort = await getFreePort();
 
-      // Build browser args based on environment
-      const args = [
-        '--disable-blink-features=AutomationControlled', // Hide automation - SAFE for bot bypass
-        '--disable-dev-shm-usage', // Memory optimization for containers - SAFE
-        `--remote-debugging-port=${this.cdpPort}`,
-        '--remote-debugging-address=127.0.0.1',
-      ];
+    // Build browser args based on environment
+    const args = [
+      '--disable-blink-features=AutomationControlled', // Hide automation - SAFE for bot bypass
+      '--disable-dev-shm-usage', // Memory optimization for containers - SAFE
+      `--remote-debugging-port=${cdpPort}`,
+      '--remote-debugging-address=127.0.0.1',
+    ];
 
-      // SECURITY NOTE: --no-sandbox is a critical security risk. Chromium's sandbox
-      // needs user namespaces, which some hosts don't allow: Docker's default seccomp
-      // profile blocks them (docker/seccomp-chromium.json allows them). Only disable it
-      // where the host leaves no choice. Compensating controls:
-      // 1. Network isolation for browser process
-      // 2. Strict URL validation (see url-validator.ts)
-      // 3. Resource limits and timeouts (implemented below)
-      if (this.disableSandbox) {
-        log.warn('Chromium sandbox is DISABLED - critical security risk');
-        args.push('--no-sandbox', '--disable-setuid-sandbox');
-      }
+    // SECURITY NOTE: --no-sandbox is a critical security risk. Chromium's sandbox
+    // needs user namespaces, which some hosts don't allow: Docker's default seccomp
+    // profile blocks them (docker/seccomp-chromium.json allows them). Only disable it
+    // where the host leaves no choice. Compensating controls:
+    // 1. Network isolation for browser process
+    // 2. Strict URL validation (see url-validator.ts)
+    // 3. Resource limits and timeouts (implemented below)
+    if (this.disableSandbox) {
+      log.warn('Chromium sandbox is DISABLED - critical security risk');
+      args.push('--no-sandbox', '--disable-setuid-sandbox');
+    }
 
-      log.info('Launching browser server', { cdpPort: this.cdpPort });
-      this.browserServer = await chromium.launchServer({
-        headless: true,
-        // Playwright adds --no-sandbox unless this is true, so the sandbox is only on
-        // when we ask for it.
-        chromiumSandbox: !this.disableSandbox,
-        args,
-        timeout: 30000, // 30 second timeout for browser launch
-      });
+    log.info('Launching browser server', { cdpPort });
+    const browserServer = await chromium.launchServer({
+      headless: true,
+      // Playwright adds --no-sandbox unless this is true, so the sandbox is only on
+      // when we ask for it.
+      chromiumSandbox: !this.disableSandbox,
+      args,
+      timeout: 30000, // 30 second timeout for browser launch
+    });
 
+    try {
       // Playwright 1.57's implicit connect deadline expired after ~24.9 days of
       // process uptime. 1.64 no longer fails that way, and the explicit timeout
       // keeps long-lived hosts safe whatever the default does.
-      this.browser = await chromium.connect(this.browserServer.wsEndpoint(), { timeout: 30_000 });
+      const browser = await chromium.connect(browserServer.wsEndpoint(), { timeout: 30_000 });
 
       // Lighthouse audits in its own page over the CDP port, outside the capture
-      // contexts' request guard, so guard the whole browser as well.
-      if (!this.allowPrivateNetworks) {
-        try {
-          await installBrowserRequestGuard(await this.browser.newBrowserCDPSession(), log, {
-            requestFilter: this.requestFilter,
-          });
-        } catch (error) {
-          await this.cleanup();
-          throw error;
-        }
-      }
+      // contexts' request guard, so guard the whole browser as well. The guard also
+      // decides which requests get the custom scan headers.
+      await installBrowserRequestGuard(await browser.newBrowserCDPSession(), log, {
+        allowPrivateNetworks: this.allowPrivateNetworks,
+        requestFilter: this.requestFilter,
+        resolveHeaders: (url, headers) => this.scopedHeaders.resolve(url, headers),
+      });
 
-      log.info('Browser server ready', { cdpPort: this.cdpPort });
+      this.browser = browser;
+      this.browserServer = browserServer;
+      this.cdpPort = cdpPort;
+    } catch (error) {
+      await browserServer.close();
+      throw error;
     }
+
+    log.info('Browser server ready', { cdpPort });
   }
 
   /**
@@ -413,7 +426,12 @@ export class PlaywrightService {
    */
   async acquireBrowser(jobLogger?: Logger): Promise<void> {
     this.browserRefCount++;
-    await this.initialize(jobLogger);
+    try {
+      await this.initialize(jobLogger);
+    } catch (error) {
+      this.browserRefCount--;
+      throw error;
+    }
   }
 
   /**
@@ -431,17 +449,18 @@ export class PlaywrightService {
   }
 
   async cleanup() {
-    if (this.browser) {
-      await this.browser.close();
-      this.browser = null;
-    }
+    // Let a launch in progress finish, or its browser would stay open after this.
+    await this.launching?.catch(() => {});
 
-    if (this.browserServer) {
-      await this.browserServer.close();
-      this.browserServer = null;
-    }
-
+    const { browser, browserServer } = this;
+    this.browser = null;
+    this.browserServer = null;
     this.cdpPort = null;
+    try {
+      await browser?.close();
+    } finally {
+      await browserServer?.close();
+    }
   }
 
   private async waitForSlot(): Promise<void> {
@@ -575,7 +594,7 @@ export class PlaywrightService {
       requestFilter: this.requestFilter,
     });
     // After the guard, so the guard still makes the final call on every request.
-    await installScopedHeaders(context, url, customHeaders);
+    await installScopedHeaders(context, url, customHeaders, this.scopedHeaders);
 
     try {
       // Race between analysis and timeout
@@ -876,7 +895,7 @@ export class PlaywrightService {
       requestFilter: this.requestFilter,
     });
     // After the guard, so the guard still makes the final call on every request.
-    await installScopedHeaders(context, headerScopeUrl, customHeaders);
+    await installScopedHeaders(context, headerScopeUrl, customHeaders, this.scopedHeaders);
 
     try {
       // Navigate with a shorter timeout since we just need the DOM

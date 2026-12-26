@@ -38,6 +38,9 @@ jobs:
       - name: Test browser connection after long uptime
         if: matrix.node == 24
         run: A11YHAWK_BROWSER_TEST=1 npx vitest run src/engine/playwright.integration.test.ts
+      - name: Test custom scan headers on redirects
+        if: matrix.node == 24
+        run: A11YHAWK_BROWSER_TEST=1 npx vitest run src/engine/scoped-headers.integration.test.ts
       - name: Test the Lighthouse-stage egress guard
         if: matrix.node == 24
         run: A11YHAWK_BROWSER_TEST=1 npx vitest run src/engine/lighthouse-egress.security.test.ts
