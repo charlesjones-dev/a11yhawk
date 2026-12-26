@@ -153,27 +153,6 @@ describe('buildLighthouseCliArgs', () => {
       '--port=9222',
     ]);
   });
-
-  it('falls back to launching Chrome with container flags when no CDP port is given', () => {
-    const args = buildLighthouseCliArgs('https://example.com/', ['accessibility']);
-    expect(args.some((a) => a.startsWith('--chrome-flags='))).toBe(true);
-    expect(args.some((a) => a.startsWith('--port='))).toBe(false);
-  });
-
-  it("keeps the sandbox on in Lighthouse's own Chrome unless it is disabled", () => {
-    const chromeFlags = (disableSandbox?: boolean) =>
-      buildLighthouseCliArgs('https://example.com/', ['accessibility'], undefined, disableSandbox)
-        .find((a) => a.startsWith('--chrome-flags='))
-        ?.split(' ');
-    expect(chromeFlags()).not.toContain('--no-sandbox');
-    expect(chromeFlags(false)).not.toContain('--no-sandbox');
-    expect(chromeFlags(true)).toContain('--no-sandbox');
-  });
-
-  it('never passes Chrome flags when it reuses the browser over CDP', () => {
-    const args = buildLighthouseCliArgs('https://example.com/', ['accessibility'], 9222, true);
-    expect(args.some((a) => a.startsWith('--chrome-flags='))).toBe(false);
-  });
 });
 
 function makePerfLhr(): Record<string, unknown> {
@@ -324,16 +303,16 @@ describe('LighthouseService.runAudit', () => {
 
   it('rejects runs that omit the accessibility category', async () => {
     const service = new LighthouseService();
-    await expect(service.runAudit('https://example.com/', { categories: ['performance'] })).rejects.toThrow(
-      LighthouseAuditError,
-    );
+    await expect(
+      service.runAudit('https://example.com/', { cdpPort: 9222, categories: ['performance'] }),
+    ).rejects.toThrow(LighthouseAuditError);
   });
 
   it('serializes runs that include the performance category', async () => {
     const { service, entered, release } = gatedService();
     const categories = ['accessibility', 'performance'] as const;
-    const first = service.runAudit('https://a.example/', { categories });
-    const second = service.runAudit('https://b.example/', { categories });
+    const first = service.runAudit('https://a.example/', { cdpPort: 9222, categories });
+    const second = service.runAudit('https://b.example/', { cdpPort: 9222, categories });
 
     await tick();
     expect(entered).toEqual(['https://a.example/']);
@@ -349,8 +328,8 @@ describe('LighthouseService.runAudit', () => {
   it('keeps serializing after a failed performance run', async () => {
     const { service, entered, release, fail } = gatedService();
     const categories = ['accessibility', 'performance'] as const;
-    const first = service.runAudit('https://a.example/', { categories });
-    const second = service.runAudit('https://b.example/', { categories });
+    const first = service.runAudit('https://a.example/', { cdpPort: 9222, categories });
+    const second = service.runAudit('https://b.example/', { cdpPort: 9222, categories });
 
     await tick();
     fail(new LighthouseAuditError('boom'));
@@ -364,8 +343,8 @@ describe('LighthouseService.runAudit', () => {
 
   it('does not serialize accessibility-only runs', async () => {
     const { service, entered, release } = gatedService();
-    const first = service.runAudit('https://a.example/');
-    const second = service.runAudit('https://b.example/');
+    const first = service.runAudit('https://a.example/', { cdpPort: 9222 });
+    const second = service.runAudit('https://b.example/', { cdpPort: 9222 });
 
     await tick();
     expect(entered).toEqual(['https://a.example/', 'https://b.example/']);

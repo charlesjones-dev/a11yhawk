@@ -716,7 +716,8 @@ export class A11yHawkEngine {
             : 'Running Lighthouse accessibility audit...',
         );
         try {
-          const cdpPort = this.playwright.getCDPPort() ?? undefined;
+          const cdpPort = this.playwright.getCDPPort();
+          if (cdpPort === null) throw new Error('The browser closed before the Lighthouse audit');
 
           // Lighthouse drives its own page, outside the capture context's
           // guard; the browser-level guard checks every request it makes. Audit
@@ -739,7 +740,6 @@ export class A11yHawkEngine {
             lighthouseTarget,
             {
               cdpPort,
-              disableSandbox: this.disableSandbox,
               categories: lighthouseConfig.categories,
               includeRaw: lighthouseConfig.includeRaw,
             },
