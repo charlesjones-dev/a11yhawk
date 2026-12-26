@@ -77,6 +77,8 @@ describe('PlaywrightService initialize', () => {
   function stubPendingLaunch() {
     const server = { wsEndpoint: () => 'ws://stub', close: vi.fn().mockResolvedValue(undefined) };
     const browser = {
+      isConnected: vi.fn().mockReturnValue(true),
+      newContext: vi.fn(),
       close: vi.fn().mockResolvedValue(undefined),
       newBrowserCDPSession: async () => ({ on: vi.fn(), send: vi.fn().mockResolvedValue({}) }),
     };
@@ -177,5 +179,41 @@ describe('PlaywrightService initialize', () => {
     await service.initialize();
     await expect(service.cleanup()).rejects.toThrow('stubbed close');
     expect(close).toHaveBeenCalledTimes(3);
+  });
+
+  it('replaces a crashed browser, and closes the proxy it leaves behind', async () => {
+    const { browser, finish } = stubPendingLaunch();
+    finish();
+    const close = vi.spyOn(EgressProxy.prototype, 'close');
+    const service = new PlaywrightService();
+    await service.initialize();
+    await service.initialize();
+    expect(chromium.launchServer).toHaveBeenCalledTimes(1);
+
+    browser.isConnected.mockReturnValueOnce(false);
+    await service.initialize();
+    expect(chromium.launchServer).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledTimes(1);
+    await service.cleanup();
+    expect(close).toHaveBeenCalledTimes(2);
+  });
+
+  it('frees its slot, timer and context when a scan fails before the capture', async () => {
+    const { browser, finish } = stubPendingLaunch();
+    finish();
+    const context = { newPage: vi.fn().mockRejectedValue(new Error('stubbed page')), close: vi.fn() };
+    browser.newContext.mockRejectedValueOnce(new Error('stubbed context')).mockResolvedValue(context);
+    const service = new PlaywrightService();
+    service.setConcurrency(1);
+    const setTimer = vi.spyOn(globalThis, 'setTimeout');
+
+    // With one slot, a leaked slot would keep the second and third calls waiting.
+    await expect(service.analyzePage('https://example.com/', 'test/model')).rejects.toThrow('stubbed context');
+    await expect(service.analyzePage('https://example.com/', 'test/model')).rejects.toThrow('stubbed page');
+    await expect(service.analyzePage('https://example.com/', 'test/model')).rejects.toThrow('stubbed page');
+    expect(context.close).toHaveBeenCalledTimes(2);
+    // A timer left running would reject 90 seconds later with nothing to handle it.
+    expect(setTimer.mock.calls.filter(([, delay]) => delay === 90_000)).toHaveLength(0);
+    await service.cleanup();
   });
 });
