@@ -21,7 +21,7 @@ When checking test or verify results in scripts, check the process exit code, no
 
 A11yHawk is a self-hostable web accessibility scan engine: Playwright page capture + Lighthouse audit + optional BYOK LLM analysis, producing structured JSON, markdown, and a self-contained HTML report. One core engine with three thin consumption modes: library (`src/index.ts` exports), CLI (`src/cli/`), and HTTP server (`src/server/`).
 
-It was extracted from the private `accesshawk-nuxt` monorepo's worker (expected as a sibling checkout at `../accesshawk-nuxt`); this repo is now the source of truth for the pipeline, and the AccessHawk worker will eventually consume this package. That drives a hard compatibility contract: the result interfaces in `src/types.ts` (`StructuredScanOutput`, `AccessibilityIssue`, etc.) are intentionally shape-identical to AccessHawk's persisted scan format. Keep changes to them additive.
+It was extracted from the hosted product's worker; this repo is now the source of truth for the pipeline, and the AccessHawk worker will eventually consume this package. That drives a hard compatibility contract: the result interfaces in `src/types.ts` (`StructuredScanOutput`, `AccessibilityIssue`, etc.) are intentionally shape-identical to AccessHawk's persisted scan format. Keep changes to them additive.
 
 `docs/` is deliberately gitignored (`.gitignore`: `docs/*`). It holds local planning docs (including the AccessHawk integration prompt) that reference the private monorepo and must not be published. The tracked knowledge base lives in `.claude/rules/kb/` and `.claude/kb/` and is committed normally. Never put private-monorepo details there.
 
