@@ -192,9 +192,10 @@ export interface ScanOptions {
 export interface EngineOptions {
   /**
    * Permit scanning targets on private/loopback networks. Default false.
-   * The SSRF request guard stays active either way; this only widens which
-   * resolved addresses it accepts. Leave false when scan URLs come from
-   * untrusted users.
+   * The SSRF request guard stays active either way and accepts private
+   * addresses with this set. The browser then connects directly, without the
+   * egress proxy that otherwise checks the address of every connection. Leave
+   * false when scan URLs come from untrusted users.
    */
   allowPrivateNetworks?: boolean;
   /**

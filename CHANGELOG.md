@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 > **Pre-1.0 versioning.** While a11yhawk is in `0.x`, the public API is still stabilizing: breaking changes may ride minor version bumps (for example `0.1.0` to `0.2.0`) up until `1.0.0`. Patch releases (`0.1.0` to `0.1.1`) stay backward compatible. If you depend on the API surface, pin a minor range. `1.0.0` ships once the API has stabilized against real adoption.
 
+## [Unreleased]
+
+### Security
+
+- **WebSocket connections can no longer reach private addresses.** The request guards never saw WebSockets, so a scanned page could open one to a private, loopback, or link-local address, from the page or from a web worker, during the capture and during the Lighthouse audit. The scan browser now opens every TCP connection through a small SOCKS5 proxy inside the engine, which checks the address while it connects.
+- **DNS rebinding no longer works against the scan browser.** The proxy connects only to the addresses it checked. Before, Chromium resolved the hostname again after the guard's check.
+- **Scanned pages can no longer send UDP.** WebRTC could send STUN requests to any address. It is now limited to TCP through the proxy, and WebTransport is off.
+
+### Changed
+
+- **Scans no longer use the system's outbound proxy.** In the default posture, Chromium ignores the operating system's proxy settings and the `HTTP_PROXY` family of variables. The host needs direct outbound access and DNS for the sites it scans. Nothing changes with `allowPrivateNetworks`.
+- **Sites load over HTTP/2 or HTTP/1.1, never HTTP/3**, because Chromium doesn't use HTTP/3 behind a proxy.
+- A main page whose hostname turns out to be private while Chromium connects now fails with the non-retryable `blocked-request`.
+
 ## [0.11.0] - 2026-12-25
 
 ### Security

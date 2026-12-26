@@ -29,14 +29,15 @@
  * Both guards also apply the host's optional request filter (RequestFilter) to every request
  * the SSRF checks allow, so a host can refuse block-listed sites in the same places.
  *
- * Residual risk: WebSocket connections are intercepted by neither guard, and Chromium
- * resolves hostnames itself after the guard's own lookup, which leaves a short DNS-rebinding
- * window. Blocking non-public egress at the network layer is the only complete fix.
+ * Neither guard sees WebSocket connections, and both resolve a hostname before the browser
+ * connects, not while it does. The egress proxy (egress-proxy.ts) checks the address of every
+ * connection the browser opens, which covers WebSockets and DNS rebinding. It is off with
+ * `allowPrivateNetworks`. The request filter runs only here, so it never sees a WebSocket.
  *
- * The same module also guards the engine's own Node-side requests: createGuardedAgent
- * gives the LLM client an HTTP(S) agent that refuses private addresses on every
- * connection, because a caller-chosen `llm.baseUrl` is just as much an SSRF target.
- * createGuardedFetch wraps that agent in a `fetch` for clients that take one instead.
+ * The same module also holds the Node-side connection guard. The egress proxy uses its
+ * address check, and createGuardedAgent gives the LLM client an HTTP(S) agent that refuses
+ * private addresses on every connection, because a caller-chosen `llm.baseUrl` is just as
+ * much an SSRF target. createGuardedFetch wraps that agent in a `fetch` for clients that take one instead.
  */
 import * as dns from 'dns/promises';
 import http from 'node:http';
@@ -481,11 +482,11 @@ export interface BrowserRequestGuardOptions extends RequestGuardOptions {
  *
  * Context routes see each request first, so for capture and annotation pages this repeats
  * the context guard's check and leaves its violation handling unchanged. Only http(s) is
- * checked; other schemes never reach the network from a page. WebSocket connections are not
- * intercepted here either. `options.requestFilter`, when set, applies to every request here
- * too, so it also covers Lighthouse's page. `options.allowPrivateNetworks` permits private
- * targets, as in installRequestGuard; install the guard in that posture too, because custom
- * scan headers need it.
+ * checked; other schemes never reach the network from a page. Chromium does not pause
+ * WebSocket connections here; the egress proxy checks those. `options.requestFilter`, when
+ * set, applies to every request here too, so it also covers Lighthouse's page.
+ * `options.allowPrivateNetworks` permits private targets, as in installRequestGuard; install
+ * the guard in that posture too, because custom scan headers need it.
  *
  * `options.resolveHeaders` decides the final headers of an allowed request, on every redirect
  * hop (ScopedHeaders.resolve in scoped-headers.ts).
@@ -544,7 +545,7 @@ export async function installBrowserRequestGuard(
 // --- Node-side connection guard ----------------------------------------------
 
 /**
- * `lookup` for guarded agents: resolves every address for the host and fails if any is
+ * `lookup` for guarded agents and the egress proxy: resolves every address for the host and fails if any is
  * private. Node calls it while opening the socket, so the address checked is the address
  * connected to and there is no rebinding window. Exported for tests.
  */
@@ -570,7 +571,7 @@ export const lookupPublicAddress: LookupFunction = (hostname, options, callback)
 };
 
 /** Reason to refuse a connection whose host is already an IP literal (Node skips `lookup` for those). */
-function privateLiteralReason(host: string | null | undefined): string | null {
+export function privateLiteralReason(host: string | null | undefined): string | null {
   const address = (host ?? '').replace(/^\[|\]$/g, '');
   if (isIP(address) === 0 || !isPrivateIpAddress(address)) return null;
   return `${address} is a private address`;

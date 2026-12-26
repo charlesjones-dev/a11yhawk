@@ -5,11 +5,10 @@
  *   A11YHAWK_BROWSER_TEST=1 npx vitest run src/engine/scoped-headers.integration.test.ts
  *
  * Node's DNS is mocked so the two .test names validate as public in the default posture, and
- * Chromium maps both to 127.0.0.1 with --host-resolver-rules.
+ * browser-network.test-helper.ts connects them to 127.0.0.1.
  */
 import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { chromium } from 'playwright';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('dns/promises', () => ({
@@ -17,6 +16,7 @@ vi.mock('dns/promises', () => ({
 }));
 
 import type { ScanHeader } from '../types.js';
+import { mapPublicAddressToLoopback } from './browser-network.test-helper.js';
 import { PlaywrightService } from './playwright.js';
 
 const CUSTOM_HEADERS: ScanHeader[] = [
@@ -162,13 +162,7 @@ describe.runIf(process.env.A11YHAWK_BROWSER_TEST === '1').each([
 
   beforeAll(async () => {
     await Promise.all([target.listen(), other.listen()]);
-    const launchServer = chromium.launchServer.bind(chromium);
-    vi.spyOn(chromium, 'launchServer').mockImplementation((options) =>
-      launchServer({
-        ...options,
-        args: [...(options?.args ?? []), '--host-resolver-rules=MAP *.test 127.0.0.1'],
-      }),
-    );
+    mapPublicAddressToLoopback();
     await service.initialize();
   }, 60_000);
 
