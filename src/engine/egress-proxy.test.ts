@@ -170,15 +170,19 @@ describe('EgressProxy', () => {
     ['ENOTFOUND', 'ERR_NAME_NOT_RESOLVED'],
     ['ECONNREFUSED', 'ERR_CONNECTION_REFUSED'],
     ['EPIPE', 'ERR_CONNECTION_FAILED'],
-  ])('reports %s as %s until a later connection succeeds', async (code, netError) => {
+  ])('reports %s as %s', async (code, netError) => {
     connectError = Object.assign(new Error(code), { code });
     expect(await new Client(proxy).connect(request('down.test', 443))).toBe(1);
     expect(proxy.failureFor('https://DOWN.test/path')).toEqual({ blocked: false, netError });
     expect(proxy.failureFor('http://down.test/')).toBeUndefined();
+  });
 
-    connectError = undefined;
-    expect(await new Client(proxy).connect(request('down.test', 443))).toBe(0);
-    expect(proxy.failureFor('https://down.test/')).toBeUndefined();
+  it('closes a refused client that keeps its own side open', async () => {
+    const [near, far] = duplexPair();
+    proxy.serve(far);
+    near.resume();
+    near.write(Buffer.concat([GREETING, request('127.0.0.1', 80)]));
+    await vi.waitFor(() => expect(far.destroyed).toBe(true));
   });
 
   it('refuses UDP ASSOCIATE and BIND', async () => {

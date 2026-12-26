@@ -7,8 +7,7 @@
  * This module closes both gaps one layer down. Chromium sends every TCP connection through a
  * SOCKS5 proxy inside this process, and the proxy resolves the hostname, refuses a private,
  * loopback, or link-local answer, and connects to the addresses it checked. That holds for
- * http, https, ws and wss, for pages, workers and Lighthouse's page, and for requests
- * Chromium makes on its own behalf.
+ * http, https, ws and wss, for pages, workers and Lighthouse's page.
  *
  * SOCKS5 rather than an HTTP proxy, because every connection is then a plain TCP tunnel with
  * the hostname in front, whatever protocol runs over it. TLS stays between Chromium and the
@@ -95,6 +94,11 @@ class SocksError extends Error {
 /** A reply with an empty bound address, which Chromium does not read. */
 function socksReply(code: number): Buffer {
   return Buffer.from([SOCKS_VERSION, code, 0, ADDRESS_IPV4, 0, 0, 0, 0, 0, 0]);
+}
+
+/** Send a last reply and close, without waiting for the client to close its side. */
+function endWith(client: Duplex, reply: Buffer): void {
+  client.end(reply, () => client.destroy());
 }
 
 /** Read exactly `size` bytes and leave the rest in the stream. */
@@ -197,7 +201,7 @@ function connectPublic({ host, port }: Target): net.Socket {
 export class EgressProxy {
   private readonly server = net.createServer({ noDelay: true }, (client) => this.serve(client));
   private readonly streams = new Set<Duplex>();
-  /** Last failure per target, oldest first. A successful connection removes the entry. */
+  /** Last failure per target, oldest first. Only read after Chromium reports a proxy failure. */
   private readonly failures = new Map<string, EgressFailure>();
 
   constructor(private readonly log: Logger) {}
@@ -231,7 +235,7 @@ export class EgressProxy {
       '--proxy-bypass-list=<-loopback>',
       // The proxy resolves every name, so Chromium needs no DNS of its own. This also stops
       // DNS prefetches. The exception is for the proxy's own address.
-      '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1',
+      '--host-resolver-rules=MAP * ^NOTFOUND, EXCLUDE 127.0.0.1',
       // WebRTC sends UDP straight to any address a page names. This limits it to TCP through
       // the proxy.
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
@@ -252,7 +256,7 @@ export class EgressProxy {
     readTarget(client)
       .then((target) => this.tunnel(client, target))
       .catch((error: unknown) => {
-        if (error instanceof SocksError) client.end(error.reply);
+        if (error instanceof SocksError) endWith(client, error.reply);
         else client.destroy();
       })
       .finally(() => clearTimeout(timer));
@@ -274,7 +278,6 @@ export class EgressProxy {
     upstream.once('error', onConnectError);
     upstream.once('connect', () => {
       upstream.off('error', onConnectError);
-      this.failures.delete(targetKey(target));
       // After the site ends the connection, pipe() has ended the client too, and the client
       // may still have bytes to deliver. Any other close is a broken connection.
       upstream.once('close', () => {
@@ -301,7 +304,7 @@ export class EgressProxy {
     } else {
       this.log.debug('Browser connection failed', { ...target, code });
     }
-    client.end(socksReply(blocked ? REPLY_NOT_ALLOWED : REPLY_GENERAL_FAILURE));
+    endWith(client, socksReply(blocked ? REPLY_NOT_ALLOWED : REPLY_GENERAL_FAILURE));
   }
 
   /** Close the stream with the proxy, and keep an 'error' event from ending the process. */
