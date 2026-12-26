@@ -13,14 +13,108 @@ export interface MarkdownGeneratorOptions {
 }
 
 /**
+ * Escape every character that can start a link, an image, an HTML tag or a code span, and
+ * every `&` that starts an entity. `<` needs an entity: it ends a bare URL, and GitHub's
+ * autolinks would take a backslash before it into the URL.
+ */
+function escapeInline(text: string): string {
+  return text
+    .replace(/[\\`[\]]/g, '\\$&')
+    .replace(/&(?=[a-z0-9#]+;)/gi, '&amp;')
+    .replaceAll('<', '&lt;');
+}
+
+/**
+ * Text from the model or the scanned page, on one line and escaped, so that it cannot load a
+ * remote image or add HTML where the report is rendered. Simple code spans stay code spans:
+ * one backtick on each side, at the start of the text or after a space, with an optional
+ * parenthesis between. Nothing before them can take in the opening backtick: a bare URL ends
+ * at the space, and everything else is escaped.
+ */
+function escapeMarkdown(text: string): string {
+  const line = text
+    .split(/[\r\n]+/)
+    .map((part) => part.trim())
+    .join(' ');
+  let escaped = '';
+  let end = 0;
+  for (const match of line.matchAll(/(?<=(?:^| )\(?)`[^`]+`(?!`)/g)) {
+    escaped += escapeInline(line.slice(end, match.index)) + match[0];
+    end = match.index + match[0].length;
+  }
+  return escaped + escapeInline(line.slice(end));
+}
+
+/**
+ * The scanned URL as a Markdown autolink. Renderers change an IPv6 host or text that looks
+ * like an entity inside an autolink, so such a URL is shown as code instead.
+ */
+function urlLink(url: string): string {
+  const href = URL.parse(url)?.href;
+  // A parsed http(s) URL has no space, `<` or `>`, so it cannot end the autolink early.
+  if (!href || !/^https?:[^\s<>]+$/.test(href)) return escapeMarkdown(url);
+  if (!/^https?:\/\/[^/]*\[|&[a-z0-9#]+;/i.test(href)) return `<${href}>`;
+  return href.includes('`') ? escapeMarkdown(href) : `\`${href}\``;
+}
+
+/** escapeMarkdown for a table cell, where a `|` would start the next cell, even in a code span. */
+function escapeTableCell(text: string): string {
+  return text.includes('|')
+    ? escapeInline(text.replace(/[\r\n]+/g, ' ')).replaceAll('|', '&#124;')
+    : escapeMarkdown(text);
+}
+
+/** Longer runs of backticks in code are shortened: some renderers can't match a longer fence. */
+const MAX_BACKTICK_RUN = 100;
+
+/** A fenced HTML block whose fence is longer than any run of backticks in the code. */
+function codeBlock(code: string): string {
+  let longestRun = 2;
+  const content = code.replace(/`+/g, (run) => {
+    const kept = run.slice(0, MAX_BACKTICK_RUN);
+    longestRun = Math.max(longestRun, kept.length);
+    return kept;
+  });
+  const fence = '`'.repeat(longestRun + 1);
+  return `${fence}html\n${content}\n${fence}`;
+}
+
+/**
+ * The report with its text fields escaped for Markdown. Code fields are fenced where they are
+ * used, and the criteria table escapes its own cells, because it looks issues up by their ID.
+ */
+function escapeReportText(data: StructuredScanOutput): StructuredScanOutput {
+  return {
+    ...data,
+    url: urlLink(data.url),
+    issues: data.issues.map((issue) => ({
+      ...issue,
+      id: escapeMarkdown(issue.id),
+      title: escapeMarkdown(issue.title),
+      location: escapeMarkdown(issue.location),
+      wcagCriteria: escapeMarkdown(issue.wcagCriteria),
+      patternDetected: escapeMarkdown(issue.patternDetected),
+      impact: escapeMarkdown(issue.impact),
+      userImpact: escapeMarkdown(issue.userImpact),
+      recommendation: escapeMarkdown(issue.recommendation),
+    })),
+    passedChecks: data.passedChecks.map((check) => ({ ...check, description: escapeMarkdown(check.description) })),
+  };
+}
+
+/**
  * Transforms structured JSON scan output into the markdown format
  * that users currently see in the scan viewer.
  */
-export function generateMarkdownFromStructured(data: StructuredScanOutput, options?: MarkdownGeneratorOptions): string {
+export function generateMarkdownFromStructured(
+  structured: StructuredScanOutput,
+  options?: MarkdownGeneratorOptions,
+): string {
+  const data = escapeReportText(structured);
   const sections: string[] = [];
 
   // Extract site name from URL or page title
-  const siteName = extractSiteName(data.url, data.metadata?.pageTitle);
+  const siteName = escapeMarkdown(extractSiteName(structured.url, structured.metadata?.pageTitle));
 
   // Parse standard to get version and level
   const [version, level] = parseStandard(data.standard);
@@ -151,7 +245,7 @@ export function generateMarkdownFromStructured(data: StructuredScanOutput, optio
   if (lighthouseOnly) {
     sections.push('## WCAG criteria with issues found\n');
     if (data.wcagCoverage.length > 0) {
-      sections.push(generateCriteriaTable(data.wcagCoverage, data.issues));
+      sections.push(generateCriteriaTable(structured.wcagCoverage, structured.issues));
       sections.push(
         'Lighthouse reports only failing audits, so this table lists only the criteria where it found issues.\n',
       );
@@ -160,7 +254,7 @@ export function generateMarkdownFromStructured(data: StructuredScanOutput, optio
     }
   } else {
     sections.push('## WCAG criteria checked\n');
-    sections.push(generateCriteriaTable(data.wcagCoverage, data.issues));
+    sections.push(generateCriteriaTable(structured.wcagCoverage, structured.issues));
     sections.push(`${criteriaWithoutIssues} of ${totalCriteria} checked criteria had no issues found.\n`);
   }
   sections.push('---\n');
@@ -188,10 +282,8 @@ export function generateMarkdownFromStructured(data: StructuredScanOutput, optio
  */
 function extractSiteName(url: string, pageTitle?: string): string {
   if (pageTitle) {
-    // Remove common suffixes and clean up title
-    const cleanTitle = pageTitle
-      .replace(/\s*[-–|]\s*.*/g, '') // Remove everything after dash, pipe, etc.
-      .trim();
+    // Keep the part before the first dash or pipe, which usually starts a site-wide suffix
+    const cleanTitle = pageTitle.split(/[-–|]/, 1)[0]?.trim();
     if (cleanTitle) return cleanTitle;
   }
 
@@ -297,9 +389,7 @@ function formatIssue(issue: AccessibilityIssue, lighthouseWcagCriteria?: Set<str
   // Code Context
   if (issue.codeContext) {
     lines.push(`- **Code Context**:`);
-    lines.push('```html');
-    lines.push(issue.codeContext);
-    lines.push('```');
+    lines.push(codeBlock(issue.codeContext));
   } else {
     lines.push(
       `- **Code Context**: N/A - Issue detected visually; specific code location not identified in provided HTML`,
@@ -313,9 +403,7 @@ function formatIssue(issue: AccessibilityIssue, lighthouseWcagCriteria?: Set<str
 
   // Remediation
   lines.push('**Remediation**:');
-  lines.push('```html');
-  lines.push(issue.remediation);
-  lines.push('```\n');
+  lines.push(`${codeBlock(issue.remediation)}\n`);
 
   return lines.join('\n');
 }
@@ -336,7 +424,7 @@ function generateCriteriaTable(
   wcagCoverage.forEach((criterion) => {
     const result = criterion.passed ? 'No issues found' : 'Issues found';
     const issueIds = criterion.passed ? [] : (criterion.issues ?? []);
-    const issuesCell = issueIds.length > 0 ? issueIds.join(', ') : '-';
+    const issuesCell = issueIds.length > 0 ? issueIds.map(escapeTableCell).join(', ') : '-';
 
     // Highest severity among the issues mapped to this criterion
     const linked = issueIds
@@ -346,9 +434,9 @@ function generateCriteriaTable(
     const severity = highest ? capitalizeFirst(highest.severity) : '-';
 
     // Create link to W3C documentation
-    const criteriaLink = `[**${criterion.criteriaId}**](https://www.w3.org/WAI/WCAG22/Understanding/${getCriteriaSlug(criterion.name)}.html)`;
+    const criteriaLink = `[**${escapeTableCell(criterion.criteriaId)}**](https://www.w3.org/WAI/WCAG22/Understanding/${getCriteriaSlug(criterion.name)}.html)`;
 
-    lines.push(`| ${criteriaLink} | ${criterion.name} | ${result} | ${issuesCell} | ${severity} |`);
+    lines.push(`| ${criteriaLink} | ${escapeTableCell(criterion.name)} | ${result} | ${issuesCell} | ${severity} |`);
   });
 
   lines.push('');
@@ -536,18 +624,18 @@ function generateLighthouseTable(issues: LighthouseIssue[]): string {
     const elementsDisplay = elementCount > 0 ? `${elementCount} element${elementCount !== 1 ? 's' : ''}` : '-';
 
     // Truncate description if too long
-    const shortDesc = truncateText(issue.title, 60);
+    const shortDesc = escapeTableCell(truncateText(issue.title, 60));
 
     // Link WCAG criteria to W3C Understanding docs (more reliable than Chrome docs)
     const wcagLink =
       issue.wcagCriteria !== 'unknown'
-        ? `[${issue.wcagCriteria}](https://www.w3.org/WAI/WCAG22/Understanding/${getWcagSlug(issue.wcagCriteria)})`
+        ? `[${escapeTableCell(issue.wcagCriteria)}](https://www.w3.org/WAI/WCAG22/Understanding/${getWcagSlug(issue.wcagCriteria)})`
         : isBestPracticeAudit(issue.auditId)
           ? 'Best practice'
           : 'Not mapped';
 
     lines.push(
-      `| ${issue.auditId} | ${wcagLink} | ${capitalizeFirst(issue.severity)} | ${elementsDisplay} | ${shortDesc} |`,
+      `| ${escapeTableCell(issue.auditId)} | ${wcagLink} | ${capitalizeFirst(issue.severity)} | ${elementsDisplay} | ${shortDesc} |`,
     );
   });
 
@@ -627,5 +715,5 @@ const WCAG_CRITERION_SLUGS: Record<string, string> = {
 };
 
 function getWcagSlug(criterion: string): string {
-  return WCAG_CRITERION_SLUGS[criterion] || criterion.replace(/\./g, '-');
+  return WCAG_CRITERION_SLUGS[criterion] || criterion.replace(/[^a-z0-9]+/gi, '-');
 }

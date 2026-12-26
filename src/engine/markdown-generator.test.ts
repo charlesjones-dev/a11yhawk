@@ -1,3 +1,4 @@
+import { marked } from 'marked';
 import { describe, expect, it } from 'vitest';
 
 import type { AccessibilityIssue, StructuredScanOutput } from '../types.js';
@@ -221,5 +222,121 @@ describe('generateMarkdownFromStructured in Lighthouse-only mode', () => {
     expect(markdown).not.toContain('Criteria with no issues found');
     expect(markdown).toContain('## WCAG criteria with issues found');
     expect(markdown).toContain('This report covers one page and lists what automated checks found.');
+  });
+});
+
+describe('text from the model or the page', () => {
+  const IMAGE = '![x](https://img.example.net/p.png)';
+  const TAG = '<img src="https://img.example.net/p.png">';
+
+  /** A report with `text` in every text field and `code` in the code fields, rendered as GFM. */
+  function renderReport(text: string, code = '<p>Code</p>'): string {
+    const issue = makeIssue({
+      id: text,
+      title: text,
+      location: text,
+      wcagCriteria: text,
+      patternDetected: text,
+      codeContext: code,
+      impact: text,
+      userImpact: text,
+      recommendation: text,
+      remediation: code,
+    });
+    const lighthouse = { ...LANDMARK_ONE_MAIN, auditId: text, title: text, wcagCriteria: text };
+    return marked.parse(
+      generateMarkdownFromStructured(
+        makeStructured({
+          issues: [issue],
+          wcagCoverage: [{ criteriaId: text, name: text, level: 'A', passed: false, issues: [text] }],
+          passedChecks: [{ criteria: '1.1.1', description: text }],
+          metadata: { pageTitle: text },
+        }),
+        { lighthouseResult: makeLighthouse([lighthouse]) },
+      ),
+      { async: false },
+    );
+  }
+
+  it.each([
+    ['plain', `Before ${IMAGE} ${TAG} after`],
+    ['after a backslash', `\\${IMAGE} \\${TAG}`],
+    ['after a bare URL', `https://example.com${TAG}`],
+    ['between escaped backticks', '\\`' + IMAGE + '\\`'],
+    ['after a link that takes in a backtick', '[label](local`) ' + IMAGE + ' `'],
+    ['after a URL that takes in a backtick', 'https://example.com`' + IMAGE + '`'],
+    ['after a URL and a parenthesis', 'https://example.com/(`note ' + IMAGE + '`'],
+    ['after a URL and a no-break space', 'www.example.com/\u00a0`note ' + IMAGE + '`'],
+    ['between backticks that pair up across fields', '`' + IMAGE],
+    ['after backtick runs of different lengths', '``code ` ' + IMAGE],
+    ['in very long backtick runs', '`'.repeat(1001) + IMAGE + '`'.repeat(1001)],
+    ['after a line break in a code span', '`code\n\n' + IMAGE + '`'],
+    ['after a fence', '\n~~~\n' + IMAGE],
+    ['after a table cell break in a code span', '`|' + IMAGE + '`'],
+    ['in a code span that the Lighthouse table cuts off', '`' + IMAGE + TAG + '`'],
+  ])('shows image syntax as text: %s', (_name, text) => {
+    const html = renderReport(text);
+    expect(html).toContain('Accessibility Report');
+    expect(html).not.toMatch(/<img/i);
+  });
+
+  it.each([3, 4, 99, 100, 255, 256, 1001])('keeps code with a run of %d backticks in its block', (length) => {
+    const run = '`'.repeat(length);
+    expect(renderReport('Text', `<pre>\n${run}\n${IMAGE}\n${TAG}\n${run}\n</pre>`)).not.toMatch(/<img/i);
+  });
+
+  it('still renders simple code spans as code', () => {
+    const html = renderReport('Add `alt` to `<img src="a.png">`, not to <svg> (see `role`).');
+    expect(html).toContain(
+      'Add <code>alt</code> to <code>&lt;img src=&quot;a.png&quot;&gt;</code>, not to &lt;svg&gt; (see <code>role</code>).',
+    );
+  });
+
+  it('shows brackets, backslashes and pipes as written', () => {
+    expect(renderReport('a[href] C:\\dir x|y')).toContain('<td>a[href] C:\\dir x|y</td>');
+  });
+
+  it('shows entities as written', () => {
+    expect(renderReport('Use &nbsp; or A&lt;B, not R&D')).toContain(
+      '<td>Use &amp;nbsp; or A&amp;lt;B, not R&amp;D</td>',
+    );
+  });
+
+  it('links the scanned URL unchanged', () => {
+    const url = 'https://example.com/a_b_c?filter[name]=Jane&q=`x`';
+    const html = marked.parse(generateMarkdownFromStructured(makeStructured({ url })), { async: false });
+    const href = /Scanned <a href="([^"]+)"/.exec(html)?.[1]?.replaceAll('&amp;', '&') ?? '';
+    expect(new URL(href).searchParams.get('filter[name]')).toBe('Jane');
+    expect(new URL(href).searchParams.get('q')).toBe('`x`');
+  });
+
+  it.each(['http://[2001:db8::1]:8080/', 'https://example.com/?q=1&copy;=2'])(
+    'shows a scanned URL that renderers would change as code: %s',
+    (url) => {
+      expect(generateMarkdownFromStructured(makeStructured({ url }))).toContain(`*Scanned \`${url}\` on `);
+    },
+  );
+
+  it('finds an issue by its ID when another ID looks the same once escaped', () => {
+    const markdown = generateMarkdownFromStructured(
+      makeStructured({
+        issues: [makeIssue({ id: 'A<B', severity: 'critical' }), makeIssue({ id: 'A&lt;B', severity: 'low' })],
+        wcagCoverage: [{ criteriaId: '1.1.1', name: 'Non-text Content', level: 'A', passed: false, issues: ['A<B'] }],
+      }),
+    );
+    expect(markdown).toContain('| Issues found | A&lt;B | Critical |');
+  });
+
+  it('handles long hostile text quickly', () => {
+    const start = performance.now();
+    for (const text of ['a' + ' '.repeat(100_000) + 'b', '` '.repeat(50_000), '`'.repeat(100_000)]) {
+      generateMarkdownFromStructured(
+        makeStructured({
+          issues: [makeIssue({ title: text, codeContext: text })],
+          metadata: { pageTitle: text },
+        }),
+      );
+    }
+    expect(performance.now() - start).toBeLessThan(2_000);
   });
 });
