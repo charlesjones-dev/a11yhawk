@@ -15,6 +15,7 @@
 import { createSocket, type Socket as UdpSocket } from 'node:dgram';
 import { createServer, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo, type Server as TcpServer } from 'node:net';
+import { chromium } from 'playwright';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('dns/promises', async () => {
@@ -34,6 +35,7 @@ vi.mock('dns/promises', async () => {
 });
 
 import type { Logger } from '../logger/index.js';
+import { EgressProxy } from './egress-proxy.js';
 import { LighthouseService } from './lighthouse.js';
 import { mapPublicAddressToLoopback } from './browser-network.test-helper.js';
 import { PlaywrightService } from './playwright.js';
@@ -149,6 +151,10 @@ describe.runIf(process.env.A11YHAWK_BROWSER_TEST === '1')('browser egress', () =
         res.writeHead(204).end();
         return;
       }
+      if (req.url === '/blank') {
+        res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Blank</title>');
+        return;
+      }
       if (req.url === '/to-rebind') {
         res.writeHead(302, { location: `http://rebind.test:${ports.fetch}/` }).end();
         return;
@@ -259,6 +265,30 @@ new WebSocket('ws://' + location.host + '/socket-from-worker');`);
       await expect(capture(`http://scan-target.test:${port}/`)).rejects.toThrow('net::ERR_CONNECTION_REFUSED');
     }, 60_000);
   });
+
+  it('refuses WebTransport and sends none of its UDP', async () => {
+    let datagrams = 0;
+    const socket = createSocket('udp4', () => (datagrams += 1));
+    await new Promise<void>((resolve) => socket.bind(0, '127.0.0.1', resolve));
+    const proxy = new EgressProxy(logger);
+    await proxy.listen();
+    const browser = await chromium.launch({ args: proxy.chromiumArgs() });
+    try {
+      const page = await browser.newPage();
+      // The API exists on secure origins only, and .localhost names count as secure. Without
+      // the API, the constructor throws and fails this test.
+      await page.goto(`http://secure.localhost:${targetPort}/blank`);
+      const outcome = await page.evaluate(
+        `new WebTransport('https://127.0.0.1:${socket.address().port}/').ready.then(() => 'opened', () => 'refused')`,
+      );
+      expect(outcome).toBe('refused');
+      expect(datagrams).toBe(0);
+    } finally {
+      await browser.close();
+      await proxy.close();
+      socket.close();
+    }
+  }, 60_000);
 
   it('fails the audit instead of starting another browser when the scan browser is gone', async () => {
     const unused = createTcpServer();
