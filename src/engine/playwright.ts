@@ -1,11 +1,12 @@
-import { chromium, type Browser, type BrowserServer } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type BrowserServer } from 'playwright';
 import sharp from 'sharp';
 import net from 'net';
 import type { LlmProvider, ScanHeader } from '../types.js';
 import type { Logger } from '../logger/index.js';
 import { createLogger } from '../logger/index.js';
-import { installBrowserRequestGuard, installRequestGuard } from './request-guard.js';
-import type { FilteredRequest, RequestFilter } from './request-guard.js';
+import { EgressProxy } from './egress-proxy.js';
+import { BlockedRequestError, installBrowserRequestGuard, installRequestGuard } from './request-guard.js';
+import type { FilteredRequest, RequestFilter, RequestGuard } from './request-guard.js';
 import { installScopedHeaders, ScopedHeaders } from './scoped-headers.js';
 
 /**
@@ -73,6 +74,9 @@ export function getMaxImageDimension(modelId: string, llmProvider?: LlmProvider)
   const provider = modelId.split('/')[0]?.toLowerCase() || 'default';
   return PROVIDER_IMAGE_LIMITS[provider] ?? PROVIDER_IMAGE_LIMITS.default ?? 2048;
 }
+
+/** Chromium's error when the egress proxy did not open the connection. */
+const PROXY_CONNECT_ERROR = 'ERR_SOCKS_CONNECTION_FAILED';
 
 const defaultLogger = createLogger({ serviceName: 'worker' });
 
@@ -277,16 +281,21 @@ export interface PlaywrightServiceOptions {
   debug?: boolean;
   /**
    * Permit scanning private, loopback, and link-local targets end to end by threading into
-   * the SSRF request guard. Every other request-guard protection stays active. Default false.
+   * the SSRF request guard. Every other request-guard protection stays active, but the
+   * browser runs without the egress proxy. Default false.
    */
   allowPrivateNetworks?: boolean;
   /** Host policy applied to every browser request after the SSRF checks; see RequestFilter. */
   requestFilter?: RequestFilter;
+  /** For what the shared browser reports, which can belong to any scan that uses it. */
+  logger?: Logger;
 }
 
 export class PlaywrightService {
   private browser: Browser | null = null;
   private browserServer: BrowserServer | null = null;
+  /** The browser's outbound proxy, or null with allowPrivateNetworks. */
+  private egressProxy: EgressProxy | null = null;
   private launching: Promise<void> | null = null;
   private cdpPort: number | null = null;
   private browserRefCount = 0;
@@ -296,6 +305,7 @@ export class PlaywrightService {
   private readonly debug: boolean;
   private readonly allowPrivateNetworks: boolean;
   private readonly requestFilter: RequestFilter | undefined;
+  private readonly logger: Logger;
   private readonly scopedHeaders = new ScopedHeaders();
 
   constructor(options: PlaywrightServiceOptions = {}) {
@@ -305,6 +315,7 @@ export class PlaywrightService {
     this.debug = options.debug ?? false;
     this.allowPrivateNetworks = options.allowPrivateNetworks ?? false;
     this.requestFilter = options.requestFilter;
+    this.logger = options.logger ?? defaultLogger;
   }
 
   setConcurrency(concurrency: number): void {
@@ -319,10 +330,10 @@ export class PlaywrightService {
    * Note: This is NOT the Playwright WebSocket port from `browserServer.wsEndpoint()`.
    * Playwright's protocol and Chrome DevTools Protocol use different endpoints.
    *
-   * @returns The CDP port number, or null if browser is not running
+   * @returns The CDP port number, or null if the browser is not running or has crashed
    */
   getCDPPort(): number | null {
-    return this.cdpPort;
+    return this.browser?.isConnected() ? this.cdpPort : null;
   }
 
   /**
@@ -348,7 +359,7 @@ export class PlaywrightService {
 
   /** Launch the shared browser unless it runs already. Concurrent callers share one launch. */
   async initialize(jobLogger?: Logger): Promise<void> {
-    if (this.browser) return;
+    if (this.browser?.isConnected()) return;
     this.launching ??= this.launchBrowser(jobLogger || defaultLogger).finally(() => {
       this.launching = null;
     });
@@ -357,42 +368,52 @@ export class PlaywrightService {
 
   /** Publishes the browser last, so no scan can use one whose request guard is not installed. */
   private async launchBrowser(log: Logger): Promise<void> {
-    // Allocate an explicit CDP port so Lighthouse can reconnect to this same
-    // Chromium instead of spawning a second one. Chrome listens for CDP on
-    // this port alongside Playwright's own protocol on the WebSocket endpoint.
-    const cdpPort = await getFreePort();
+    // A crashed browser leaves its server and its proxy behind.
+    await this.closeBrowser().catch(() => {});
 
-    // Build browser args based on environment
-    const args = [
-      '--disable-blink-features=AutomationControlled', // Hide automation - SAFE for bot bypass
-      '--disable-dev-shm-usage', // Memory optimization for containers - SAFE
-      `--remote-debugging-port=${cdpPort}`,
-      '--remote-debugging-address=127.0.0.1',
-    ];
-
-    // SECURITY NOTE: --no-sandbox is a critical security risk. Chromium's sandbox
-    // needs user namespaces, which some hosts don't allow: Docker's default seccomp
-    // profile blocks them (docker/seccomp-chromium.json allows them). Only disable it
-    // where the host leaves no choice. Compensating controls:
-    // 1. Network isolation for browser process
-    // 2. Strict URL validation (see url-validator.ts)
-    // 3. Resource limits and timeouts (implemented below)
-    if (this.disableSandbox) {
-      log.warn('Chromium sandbox is DISABLED - critical security risk');
-      args.push('--no-sandbox', '--disable-setuid-sandbox');
-    }
-
-    log.info('Launching browser server', { cdpPort });
-    const browserServer = await chromium.launchServer({
-      headless: true,
-      // Playwright adds --no-sandbox unless this is true, so the sandbox is only on
-      // when we ask for it.
-      chromiumSandbox: !this.disableSandbox,
-      args,
-      timeout: 30000, // 30 second timeout for browser launch
-    });
-
+    // With allowPrivateNetworks every address is allowed, so there is nothing to check.
+    const egressProxy = this.allowPrivateNetworks ? null : new EgressProxy(this.logger);
+    let browserServer: BrowserServer | null = null;
     try {
+      // Listens before the CDP port is chosen, so it cannot be given the same port.
+      await egressProxy?.listen();
+
+      // Allocate an explicit CDP port so Lighthouse can reconnect to this same
+      // Chromium instead of spawning a second one. Chrome listens for CDP on
+      // this port alongside Playwright's own protocol on the WebSocket endpoint.
+      const cdpPort = await getFreePort();
+
+      // Build browser args based on environment
+      const args = [
+        '--disable-blink-features=AutomationControlled', // Hide automation - SAFE for bot bypass
+        '--disable-dev-shm-usage', // Memory optimization for containers - SAFE
+        `--remote-debugging-port=${cdpPort}`,
+        '--remote-debugging-address=127.0.0.1',
+        ...(egressProxy?.chromiumArgs() ?? []),
+      ];
+
+      // SECURITY NOTE: --no-sandbox is a critical security risk. Chromium's sandbox
+      // needs user namespaces, which some hosts don't allow: Docker's default seccomp
+      // profile blocks them (docker/seccomp-chromium.json allows them). Only disable it
+      // where the host leaves no choice. Compensating controls:
+      // 1. Network isolation for browser process
+      // 2. Strict URL validation (see url-validator.ts)
+      // 3. Resource limits and timeouts (implemented below)
+      if (this.disableSandbox) {
+        log.warn('Chromium sandbox is DISABLED - critical security risk');
+        args.push('--no-sandbox', '--disable-setuid-sandbox');
+      }
+
+      log.info('Launching browser server', { cdpPort });
+      browserServer = await chromium.launchServer({
+        headless: true,
+        // Playwright adds --no-sandbox unless this is true, so the sandbox is only on
+        // when we ask for it.
+        chromiumSandbox: !this.disableSandbox,
+        args,
+        timeout: 30000, // 30 second timeout for browser launch
+      });
+
       // Playwright 1.57's implicit connect deadline expired after ~24.9 days of
       // process uptime. 1.64 no longer fails that way, and the explicit timeout
       // keeps long-lived hosts safe whatever the default does.
@@ -401,21 +422,25 @@ export class PlaywrightService {
       // Lighthouse audits in its own page over the CDP port, outside the capture
       // contexts' request guard, so guard the whole browser as well. The guard also
       // decides which requests get the custom scan headers.
-      await installBrowserRequestGuard(await browser.newBrowserCDPSession(), log, {
+      await installBrowserRequestGuard(await browser.newBrowserCDPSession(), this.logger, {
         allowPrivateNetworks: this.allowPrivateNetworks,
         requestFilter: this.requestFilter,
         resolveHeaders: (url, headers) => this.scopedHeaders.resolve(url, headers),
       });
 
+      log.info('Browser server ready', { cdpPort });
       this.browser = browser;
       this.browserServer = browserServer;
+      this.egressProxy = egressProxy;
       this.cdpPort = cdpPort;
     } catch (error) {
-      await browserServer.close();
+      try {
+        await browserServer?.close();
+      } finally {
+        await egressProxy?.close();
+      }
       throw error;
     }
-
-    log.info('Browser server ready', { cdpPort });
   }
 
   /**
@@ -451,16 +476,43 @@ export class PlaywrightService {
   async cleanup() {
     // Let a launch in progress finish, or its browser would stay open after this.
     await this.launching?.catch(() => {});
+    await this.closeBrowser();
+  }
 
-    const { browser, browserServer } = this;
+  private async closeBrowser(): Promise<void> {
+    const { browser, browserServer, egressProxy } = this;
     this.browser = null;
     this.browserServer = null;
+    this.egressProxy = null;
     this.cdpPort = null;
     try {
       await browser?.close();
     } finally {
-      await browserServer?.close();
+      try {
+        await browserServer?.close();
+      } finally {
+        await egressProxy?.close();
+      }
     }
+  }
+
+  /**
+   * The error to report for a main-page navigation that the egress proxy could not connect.
+   * Chromium reports every proxy failure as ERR_SOCKS_CONNECTION_FAILED, so this puts back
+   * the cause: a BlockedRequestError for a private address, otherwise the error Chromium
+   * gives when it connects itself, such as ERR_NAME_NOT_RESOLVED.
+   */
+  private explainNavigationError(error: unknown, failedUrl: string): unknown {
+    // Only the start of the message is Chromium's. The rest can quote the page's URL.
+    if (!(error instanceof Error) || !error.message.startsWith(`page.goto: net::${PROXY_CONNECT_ERROR} `)) return error;
+    const failure = this.egressProxy?.failureFor(failedUrl);
+    if (!failure) return error;
+    if (failure.blocked) {
+      return new BlockedRequestError(
+        `Request to ${failedUrl} was blocked for security reasons: hostname resolves to a private or reserved address`,
+      );
+    }
+    return new Error(error.message.replace(PROXY_CONNECT_ERROR, failure.netError), { cause: error });
   }
 
   private async waitForSlot(): Promise<void> {
@@ -519,27 +571,7 @@ export class PlaywrightService {
     }
 
     this.activeAnalyses++;
-    log.info('Playwright capture starting', {
-      activeAnalyses: this.activeAnalyses,
-      maxConcurrent: this.maxConcurrentAnalyses,
-    });
-    onProgress?.(`Starting analysis of ${url}...`);
-
     const startTime = Date.now();
-    await this.initialize(jobLogger);
-
-    const browserLaunchTime = Date.now() - startTime;
-    if (browserLaunchTime > 100) {
-      onProgress?.(`Browser ready (${(browserLaunchTime / 1000).toFixed(1)}s)`);
-    }
-
-    // Set maximum operation timeout (compensating control for disabled sandbox)
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
-    const operationPromise = new Promise<never>((_, reject) => {
-      timeoutId = setTimeout(() => {
-        reject(new Error('Page analysis timeout - operation took too long (90s limit)'));
-      }, 90000); // 90 seconds max for entire operation
-    });
 
     // Default browser headers only. Custom scan headers are scoped to the target
     // origin by installScopedHeaders below, never set context-wide.
@@ -556,47 +588,77 @@ export class PlaywrightService {
       'Upgrade-Insecure-Requests': '1',
     };
 
-    if (customHeaders && customHeaders.length > 0) {
-      const headerCount = customHeaders.filter((h) => h.type === 'header').length;
-      const authCount = customHeaders.filter((h) => h.type === 'authorization').length;
-      const cookieCount = customHeaders.filter((h) => h.type === 'cookie').length;
-
-      // Security: log counts only, not values
-      log.info('Custom headers prepared', { headerCount, authCount, cookieCount });
-      onProgress?.(`Custom headers applied (${headerCount} headers, ${authCount} auth, ${cookieCount} cookies)`);
-    }
-
-    const context = await this.browser!.newContext({
-      userAgent:
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-      viewport: { width: 1920, height: 1080 }, // Full HD for accurate desktop accessibility scanning
-      locale: 'en-US',
-      timezoneId: 'America/New_York',
-      extraHTTPHeaders,
-      // Service workers can issue fetches that bypass page.route interception, which
-      // would punch a hole in the SSRF request guard - block them (security audit H-1).
-      serviceWorkers: 'block',
-    });
-
-    const page = await context.newPage();
-
-    // Remove webdriver property to avoid detection
-    await page.addInitScript(() => {
-      Object.defineProperty(navigator, 'webdriver', {
-        get: () => undefined,
-      });
-    });
-
-    // SSRF guard (security audit H-1): validates every request the context makes
-    // (including popups, redirect targets, per-request DNS re-resolution).
-    const requestGuard = await installRequestGuard(context, page, log, {
-      allowPrivateNetworks: this.allowPrivateNetworks,
-      requestFilter: this.requestFilter,
-    });
-    // After the guard, so the guard still makes the final call on every request.
-    await installScopedHeaders(context, url, customHeaders, this.scopedHeaders);
+    // Declared outside the try block, so that a failure at any step releases them and the slot.
+    let context: BrowserContext | null = null;
+    let requestGuard: RequestGuard | null = null;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    // The URL the main page last asked for, which after a redirect is not the scan URL.
+    let navigationUrl = url;
 
     try {
+      log.info('Playwright capture starting', {
+        activeAnalyses: this.activeAnalyses,
+        maxConcurrent: this.maxConcurrentAnalyses,
+      });
+      onProgress?.(`Starting analysis of ${url}...`);
+      if (customHeaders && customHeaders.length > 0) {
+        const headerCount = customHeaders.filter((h) => h.type === 'header').length;
+        const authCount = customHeaders.filter((h) => h.type === 'authorization').length;
+        const cookieCount = customHeaders.filter((h) => h.type === 'cookie').length;
+
+        // Security: log counts only, not values
+        log.info('Custom headers prepared', { headerCount, authCount, cookieCount });
+        onProgress?.(`Custom headers applied (${headerCount} headers, ${authCount} auth, ${cookieCount} cookies)`);
+      }
+
+      await this.initialize(jobLogger);
+
+      const browserLaunchTime = Date.now() - startTime;
+      if (browserLaunchTime > 100) {
+        onProgress?.(`Browser ready (${(browserLaunchTime / 1000).toFixed(1)}s)`);
+      }
+
+      context = await this.browser!.newContext({
+        userAgent:
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        viewport: { width: 1920, height: 1080 }, // Full HD for accurate desktop accessibility scanning
+        locale: 'en-US',
+        timezoneId: 'America/New_York',
+        extraHTTPHeaders,
+        // Service workers can issue fetches that bypass page.route interception, which
+        // would punch a hole in the SSRF request guard - block them (security audit H-1).
+        serviceWorkers: 'block',
+      });
+
+      const page = await context.newPage();
+
+      // Remove webdriver property to avoid detection
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'webdriver', {
+          get: () => undefined,
+        });
+      });
+
+      page.on('request', (request) => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigationUrl = request.url();
+      });
+
+      // SSRF guard (security audit H-1): validates every request the context makes
+      // (including popups, redirect targets, per-request DNS re-resolution).
+      requestGuard = await installRequestGuard(context, page, log, {
+        allowPrivateNetworks: this.allowPrivateNetworks,
+        requestFilter: this.requestFilter,
+      });
+      // After the guard, so the guard still makes the final call on every request.
+      await installScopedHeaders(context, url, customHeaders, this.scopedHeaders);
+
+      // Set maximum operation timeout (compensating control for disabled sandbox)
+      const operationPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => {
+          reject(new Error('Page analysis timeout - operation took too long (90s limit)'));
+        }, 90000); // 90 seconds max for the capture
+      });
+
       // Race between analysis and timeout
       const result = await Promise.race([
         (async () => {
@@ -788,11 +850,12 @@ export class PlaywrightService {
 
       // Read after the drain above, so refusals from late redirect hops are included.
       return { ...result, filteredRequests: [...requestGuard.filteredRequests] };
-    } catch (error) {
+    } catch (caught) {
       // A blocked navigation surfaces from Playwright as an opaque net::ERR_BLOCKED_BY_CLIENT
       // (or "page closed" when the redirect guard killed the page) - rethrow it as a
       // BlockedRequestError that names the offending URL instead.
-      await requestGuard.assertNoViolation();
+      await requestGuard?.assertNoViolation();
+      const error = this.explainNavigationError(caught, navigationUrl);
 
       log.error('Playwright capture failed', {
         errorName: error instanceof Error ? error.name : 'Unknown',
@@ -803,17 +866,9 @@ export class PlaywrightService {
       // CRITICAL: Always clear timeout and cleanup resources
       if (timeoutId) clearTimeout(timeoutId);
 
-      // Close page and context to free memory
+      // Close the context, and its pages with it, to free memory
       try {
-        await page.close();
-      } catch (e) {
-        log.warn('Error closing page', {
-          errorMessage: e instanceof Error ? e.message : String(e),
-        });
-      }
-
-      try {
-        await context.close();
+        await context?.close();
       } catch (e) {
         log.warn('Error closing context', {
           errorMessage: e instanceof Error ? e.message : String(e),

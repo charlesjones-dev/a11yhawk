@@ -41,7 +41,7 @@ jobs:
       - name: Test custom scan headers on redirects
         if: matrix.node == 24
         run: A11YHAWK_BROWSER_TEST=1 npx vitest run src/engine/scoped-headers.integration.test.ts
-      - name: Test the Lighthouse-stage egress guard
+      - name: Test that the scan browser cannot reach private addresses
         if: matrix.node == 24
-        run: A11YHAWK_BROWSER_TEST=1 npx vitest run src/engine/lighthouse-egress.security.test.ts
+        run: A11YHAWK_BROWSER_TEST=1 npx vitest run src/engine/browser-egress.security.test.ts
       - run: npm run build

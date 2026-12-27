@@ -192,9 +192,10 @@ export interface ScanOptions {
 export interface EngineOptions {
   /**
    * Permit scanning targets on private/loopback networks. Default false.
-   * The SSRF request guard stays active either way; this only widens which
-   * resolved addresses it accepts. Leave false when scan URLs come from
-   * untrusted users.
+   * The SSRF request guard stays active either way and accepts private
+   * addresses with this set. The browser then connects directly, without the
+   * egress proxy that otherwise checks the address of every connection. Leave
+   * false when scan URLs come from untrusted users.
    */
   allowPrivateNetworks?: boolean;
   /**
@@ -569,6 +570,7 @@ export class A11yHawkEngine {
       requestFilter: this.requestFilter,
       disableSandbox: this.disableSandbox,
       debug: options.browser?.debug ?? false,
+      logger: this.logger,
     });
   }
 
@@ -715,8 +717,6 @@ export class A11yHawkEngine {
             : 'Running Lighthouse accessibility audit...',
         );
         try {
-          const cdpPort = this.playwright.getCDPPort() ?? undefined;
-
           // Lighthouse drives its own page, outside the capture context's
           // guard; the browser-level guard checks every request it makes. Audit
           // the guard-validated final URL and re-validate it first, so a target
@@ -737,8 +737,7 @@ export class A11yHawkEngine {
           const rawResult = await lighthouseService.runAudit(
             lighthouseTarget,
             {
-              cdpPort,
-              disableSandbox: this.disableSandbox,
+              getCdpPort: () => this.playwright.getCDPPort(),
               categories: lighthouseConfig.categories,
               includeRaw: lighthouseConfig.includeRaw,
             },

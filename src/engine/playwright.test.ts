@@ -1,7 +1,10 @@
 import { chromium } from 'playwright';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { ScanHeader } from '../types.js';
+import { EgressProxy } from './egress-proxy.js';
 import { ANTHROPIC_TILE_DIMENSION, getMaxImageDimension, PlaywrightService } from './playwright.js';
+import { BlockedRequestError } from './request-guard.js';
 
 describe('getMaxImageDimension', () => {
   it('gives the Anthropic provider its own tile size whatever the model id looks like', () => {
@@ -76,6 +79,8 @@ describe('PlaywrightService initialize', () => {
   function stubPendingLaunch() {
     const server = { wsEndpoint: () => 'ws://stub', close: vi.fn().mockResolvedValue(undefined) };
     const browser = {
+      isConnected: vi.fn().mockReturnValue(true),
+      newContext: vi.fn(),
       close: vi.fn().mockResolvedValue(undefined),
       newBrowserCDPSession: async () => ({ on: vi.fn(), send: vi.fn().mockResolvedValue({}) }),
     };
@@ -125,5 +130,122 @@ describe('PlaywrightService initialize', () => {
     await service.acquireBrowser();
     await service.releaseBrowser();
     expect(browser.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the browser through the egress proxy, and closes the proxy after the browser', async () => {
+    const { server, finish } = stubPendingLaunch();
+    finish();
+    const close = vi.spyOn(EgressProxy.prototype, 'close');
+    const service = new PlaywrightService();
+
+    await service.initialize();
+    const args = vi.mocked(chromium.launchServer).mock.calls[0]?.[0]?.args;
+    expect(args).toContainEqual(expect.stringMatching(/^--proxy-server=socks5:\/\/127\.0\.0\.1:\d+$/));
+    expect(args).toContain('--proxy-bypass-list=<-loopback>');
+    expect(close).not.toHaveBeenCalled();
+
+    await service.cleanup();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(close.mock.invocationCallOrder[0]).toBeGreaterThan(server.close.mock.invocationCallOrder[0] ?? Infinity);
+  });
+
+  it('starts no proxy with allowPrivateNetworks', async () => {
+    const { finish } = stubPendingLaunch();
+    finish();
+    const listen = vi.spyOn(EgressProxy.prototype, 'listen');
+    const service = new PlaywrightService({ allowPrivateNetworks: true });
+
+    await service.initialize();
+    await service.cleanup();
+    expect(listen).not.toHaveBeenCalled();
+    const args = vi.mocked(chromium.launchServer).mock.calls[0]?.[0]?.args;
+    expect(args?.join(' ')).not.toMatch(/proxy|host-resolver|webrtc/);
+  });
+
+  it('closes the proxy when the launch or the connection fails, or closing the browser does', async () => {
+    const close = vi.spyOn(EgressProxy.prototype, 'close');
+
+    const launchServer = vi.spyOn(chromium, 'launchServer').mockRejectedValue(new Error('stubbed launch'));
+    await expect(new PlaywrightService().initialize()).rejects.toThrow('stubbed launch');
+    expect(close).toHaveBeenCalledTimes(1);
+    launchServer.mockRestore();
+
+    const { server, connect, finish } = stubPendingLaunch();
+    finish();
+    connect.mockRejectedValueOnce(new Error('stubbed connect'));
+    await expect(new PlaywrightService().initialize()).rejects.toThrow('stubbed connect');
+    expect(close).toHaveBeenCalledTimes(2);
+
+    server.close.mockRejectedValue(new Error('stubbed close'));
+    const service = new PlaywrightService();
+    await service.initialize();
+    await expect(service.cleanup()).rejects.toThrow('stubbed close');
+    expect(close).toHaveBeenCalledTimes(3);
+  });
+
+  it('replaces a crashed browser, and closes the proxy it leaves behind', async () => {
+    const { browser, finish } = stubPendingLaunch();
+    finish();
+    const close = vi.spyOn(EgressProxy.prototype, 'close');
+    const service = new PlaywrightService();
+    await service.initialize();
+    await service.initialize();
+    expect(chromium.launchServer).toHaveBeenCalledTimes(1);
+
+    browser.isConnected.mockReturnValueOnce(false);
+    expect(service.getCDPPort()).toBeNull();
+    browser.isConnected.mockReturnValueOnce(false);
+    await service.initialize();
+    expect(chromium.launchServer).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledTimes(1);
+    await service.cleanup();
+    expect(close).toHaveBeenCalledTimes(2);
+  });
+
+  it('frees its slot, timer and context when a scan fails before the capture', async () => {
+    const { browser, finish } = stubPendingLaunch();
+    finish();
+    const context = { newPage: vi.fn().mockRejectedValue(new Error('stubbed page')), close: vi.fn() };
+    const badHeaders = [null] as unknown as ScanHeader[];
+    browser.newContext.mockRejectedValueOnce(new Error('stubbed context')).mockResolvedValue(context);
+    const service = new PlaywrightService();
+    service.setConcurrency(1);
+    const setTimer = vi.spyOn(globalThis, 'setTimeout');
+
+    // With one slot, a leaked slot would keep the next call waiting.
+    await expect(
+      service.analyzePage('https://example.com/', 'test/model', undefined, undefined, badHeaders),
+    ).rejects.toThrow(TypeError);
+    await expect(service.analyzePage('https://example.com/', 'test/model')).rejects.toThrow('stubbed context');
+    await expect(service.analyzePage('https://example.com/', 'test/model')).rejects.toThrow('stubbed page');
+    await expect(service.analyzePage('https://example.com/', 'test/model')).rejects.toThrow('stubbed page');
+    expect(context.close).toHaveBeenCalledTimes(2);
+    // A timer left running would reject 90 seconds later with nothing to handle it.
+    expect(setTimer.mock.calls.filter(([, delay]) => delay === 90_000)).toHaveLength(0);
+    await service.cleanup();
+  });
+
+  it('names the cause of a proxy failure, and leaves other errors that quote its name alone', async () => {
+    const { browser, finish } = stubPendingLaunch();
+    finish();
+    const goto = vi.fn();
+    const page = { addInitScript: vi.fn(), on: vi.fn(), goto, mainFrame: vi.fn() };
+    const context = { newPage: async () => page, route: vi.fn(), on: vi.fn(), close: vi.fn() };
+    browser.newContext.mockResolvedValue(context);
+    const failure = vi.spyOn(EgressProxy.prototype, 'failureFor');
+    const service = new PlaywrightService();
+    const url = 'https://site.test/?net::ERR_SOCKS_CONNECTION_FAILED';
+    const capture = (netError: string) => {
+      goto.mockRejectedValue(new Error(`page.goto: net::${netError} at ${url}`));
+      return service.analyzePage(url, 'test/model');
+    };
+
+    failure.mockReturnValue({ blocked: true, netError: 'ERR_CONNECTION_FAILED' });
+    await expect(capture('ERR_SOCKS_CONNECTION_FAILED')).rejects.toThrow(BlockedRequestError);
+    await expect(capture('ERR_CERT_DATE_INVALID')).rejects.toThrow('page.goto: net::ERR_CERT_DATE_INVALID at');
+
+    failure.mockReturnValue({ blocked: false, netError: 'ERR_NAME_NOT_RESOLVED' });
+    await expect(capture('ERR_SOCKS_CONNECTION_FAILED')).rejects.toThrow('page.goto: net::ERR_NAME_NOT_RESOLVED at');
+    await service.cleanup();
   });
 });

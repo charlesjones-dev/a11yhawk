@@ -9,7 +9,6 @@
 // The lighthouse package is large (~50MB) and can cause ESM/CJS issues with static imports
 import type { Logger } from '../logger/index.js';
 import { createLogger } from '../logger/index.js';
-import { chromium } from 'playwright';
 
 const defaultLogger = createLogger({ serviceName: 'worker' });
 
@@ -195,40 +194,6 @@ export class LighthouseAuditError extends Error {
   }
 }
 
-// Chrome flags for when Lighthouse launches its own Chrome (no CDP port),
-// optimized for containerized environments. These reduce memory usage and
-// prevent "Browser tab has unexpectedly crashed" errors. --no-sandbox is not
-// here: buildLighthouseCliArgs adds it only when the engine disables the
-// sandbox, the same rule as the Playwright browser.
-const CONTAINER_CHROME_FLAGS = [
-  '--headless=new',
-  '--disable-gpu',
-  '--disable-dev-shm-usage',
-  // Memory optimization
-  '--disable-extensions',
-  '--disable-background-networking',
-  '--disable-default-apps',
-  '--disable-sync',
-  '--disable-translate',
-  '--mute-audio',
-  '--no-first-run',
-  '--disable-component-update',
-  '--disable-domain-reliability',
-  '--disable-features=TranslateUI,AudioServiceOutOfProcess',
-  '--disable-hang-monitor',
-  '--disable-ipc-flooding-protection',
-  '--disable-popup-blocking',
-  '--disable-prompt-on-repost',
-  '--disable-renderer-backgrounding',
-  '--disable-breakpad',
-  '--disable-client-side-phishing-detection',
-  // Additional memory/stability flags
-  '--disable-software-rasterizer',
-  '--disable-backgrounding-occluded-windows',
-  '--disable-field-trial-config',
-  '--disable-back-forward-cache',
-];
-
 /**
  * Build the Lighthouse CLI argv for one audit run. All requested categories
  * ride a single `--only-categories` flag, so they share one subprocess and
@@ -237,10 +202,9 @@ const CONTAINER_CHROME_FLAGS = [
 export function buildLighthouseCliArgs(
   url: string,
   categories: readonly LighthouseCategory[],
-  cdpPort?: number,
-  disableSandbox = false,
+  cdpPort: number,
 ): string[] {
-  const args = [
+  return [
     url,
     '--output=json',
     '--output-path=stdout',
@@ -249,16 +213,9 @@ export function buildLighthouseCliArgs(
     // Pin Sentry error reporting off. Without the flag, Lighthouse reads a consent cached
     // by any earlier interactive `lighthouse` run on the machine and may upload errors.
     '--no-enable-error-reporting',
+    // Audit in the engine's browser, which has the request guard and the egress proxy.
+    `--port=${cdpPort}`,
   ];
-  if (cdpPort) {
-    // Connect to the existing Playwright browser instead of launching a new
-    // Chrome. This saves memory by reusing the browser instance.
-    args.push(`--port=${cdpPort}`);
-  } else {
-    const chromeFlags = disableSandbox ? [...CONTAINER_CHROME_FLAGS, '--no-sandbox'] : CONTAINER_CHROME_FLAGS;
-    args.push(`--chrome-flags=${chromeFlags.join(' ')}`);
-  }
-  return args;
 }
 
 // Environment variables the Lighthouse child inherits. Everything else in the host's
@@ -277,26 +234,32 @@ const LIGHTHOUSE_ENV_ALLOWLIST = [
   'LC_ALL',
 ];
 
-/** Build the Lighthouse child's environment from the allowlist. Pure; exported for tests. */
-export function buildLighthouseEnv(parentEnv: NodeJS.ProcessEnv, chromePath: string): NodeJS.ProcessEnv {
+/**
+ * Build the Lighthouse child's environment from the allowlist. Pure; exported for tests.
+ *
+ * When nothing answers on the port (the browser crashed, for example), Lighthouse would start
+ * a Chrome of its own, without the request guard and the egress proxy, and it has no option
+ * to turn that off. CHROME_PATH names the program it would start and wins over every
+ * installed Chrome, so it is set to Node.js, which exits at the first Chrome switch. The
+ * audit then fails instead of running unguarded.
+ */
+export function buildLighthouseEnv(parentEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const key of LIGHTHOUSE_ENV_ALLOWLIST) {
     const value = parentEnv[key];
     if (value !== undefined) env[key] = value;
   }
-  env.CHROME_PATH = chromePath;
+  env.CHROME_PATH = process.execPath;
   return env;
 }
 
 /** Per-run options for a Lighthouse audit. */
 export interface LighthouseRunOptions {
-  /** CDP port of an already-running Chromium to reuse (from PlaywrightService). */
-  cdpPort?: number;
   /**
-   * Launch Lighthouse's own Chrome with --no-sandbox. Used only without a CDP port;
-   * follows the engine's `browser.disableSandbox`. Default false.
+   * CDP port of the Chromium to audit in, or null when it is not running. Called when the
+   * audit starts, because a queued audit can outlive the browser that ran when it was queued.
    */
-  disableSandbox?: boolean;
+  getCdpPort: () => number | null;
   /**
    * Categories to audit in the single subprocess run. Must include
    * 'accessibility'. Default ['accessibility'].
@@ -325,25 +288,17 @@ export class LighthouseService {
   }
 
   /**
-   * Run an accessibility-only Lighthouse audit. Kept as a stable alias for
-   * pre-categories callers; equivalent to runAudit with default categories.
-   */
-  async runAccessibilityAudit(url: string, cdpPort?: number, jobLogger?: Logger): Promise<LighthouseA11yResult> {
-    return this.runAudit(url, { cdpPort }, jobLogger);
-  }
-
-  /**
    * Run a Lighthouse audit for the requested categories in one subprocess
    * run / one page load.
    *
    * @param url - The URL to audit
-   * @param options - CDP port, categories, raw-result opt-in, sandbox opt-out
+   * @param options - CDP port, categories, raw-result opt-in
    * @param jobLogger - Optional logger for job-specific logging
    * @returns Lighthouse audit result (accessibility always present;
    *   `performance` set when that category was requested)
    * @throws LighthouseAuditError if the audit fails or times out
    */
-  async runAudit(url: string, options: LighthouseRunOptions = {}, jobLogger?: Logger): Promise<LighthouseA11yResult> {
+  async runAudit(url: string, options: LighthouseRunOptions, jobLogger?: Logger): Promise<LighthouseA11yResult> {
     const categories: readonly LighthouseCategory[] =
       options.categories && options.categories.length > 0 ? options.categories : ['accessibility'];
     if (!categories.includes('accessibility')) {
@@ -371,7 +326,8 @@ export class LighthouseService {
   ): Promise<LighthouseA11yResult> {
     const log = jobLogger || defaultLogger;
     const startTime = Date.now();
-    const cdpPort = options.cdpPort;
+    const cdpPort = options.getCdpPort();
+    if (cdpPort === null) throw new LighthouseAuditError('The browser closed before the Lighthouse audit');
     // A performance trace needs more headroom than a DOM-only accessibility
     // pass; raise the floor rather than exposing a per-scan timeout option.
     const timeoutMs = categories.includes('performance')
@@ -400,16 +356,10 @@ export class LighthouseService {
     }
     const lighthouseCli = join(dirname(lighthousePkgPath), lighthouseBin);
 
-    // Get Playwright's Chromium path - this ensures Lighthouse uses the same Chrome
-    // that Playwright installed, avoiding "CHROME_PATH not set" errors on Railway
-    const chromePath = chromium.executablePath();
-    log.debug('Running Lighthouse CLI', { node: process.execPath, cli: lighthouseCli, chromePath, cdpPort });
+    log.debug('Running Lighthouse CLI', { node: process.execPath, cli: lighthouseCli, cdpPort });
 
     const lhr = await new Promise<Record<string, unknown>>((resolvePromise, reject) => {
-      const args = buildLighthouseCliArgs(url, categories, cdpPort, options.disableSandbox);
-      if (cdpPort) {
-        log.debug('Connecting to existing Chrome via CDP', { cdpPort });
-      }
+      const args = buildLighthouseCliArgs(url, categories, cdpPort);
 
       // Log memory before spawning Chrome
       const memBefore = process.memoryUsage();
@@ -425,7 +375,6 @@ export class LighthouseService {
         node: process.execPath,
         cli: lighthouseCli,
         args: args.join(' '),
-        chromePath,
       });
 
       // SECURITY: Never spawn with `shell: true`. The scan URL is user-controlled and is
@@ -437,7 +386,7 @@ export class LighthouseService {
       const child = spawn(process.execPath, [lighthouseCli, ...args], {
         shell: false,
         timeout: timeoutMs,
-        env: buildLighthouseEnv(process.env, chromePath),
+        env: buildLighthouseEnv(process.env),
       });
 
       const pid = child.pid;

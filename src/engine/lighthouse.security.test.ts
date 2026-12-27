@@ -56,7 +56,7 @@ afterEach(() => {
 
 async function runOnce(url: string): Promise<SpawnCall> {
   const service = new LighthouseService(1000);
-  await service.runAudit(url, { cdpPort: 9222 }, silent).catch(() => undefined);
+  await service.runAudit(url, { getCdpPort: () => 9222 }, silent).catch(() => undefined);
   expect(spawnMock).toHaveBeenCalledTimes(1);
   const [command, args, options] = spawnMock.mock.calls[0] as [string, string[], SpawnCall['options']];
   return { command, args, options };
@@ -80,26 +80,35 @@ describe('shell injection through the Lighthouse URL', () => {
 });
 
 describe('Lighthouse child process hygiene', () => {
+  it('starts no audit when the browser is not running', async () => {
+    const audit = new LighthouseService().runAudit('https://example.com/', { getCdpPort: () => null }, silent);
+    await expect(audit).rejects.toThrow('The browser closed before the Lighthouse audit');
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
   it('does not pass the parent environment (and its secrets) to the Lighthouse child', async () => {
     process.env.A11YHAWK_API_KEY = 'CANARY-OPERATOR-LLM-KEY';
     const call = await runOnce('https://example.com/');
     expect(call.options.env?.A11YHAWK_API_KEY).toBeUndefined();
-    expect(call.options.env?.CHROME_PATH).toBeTruthy();
+    expect(call.options.env?.CHROME_PATH).toBe(process.execPath);
   });
 
   it('passes only allowlisted variables plus CHROME_PATH', () => {
-    const env = buildLighthouseEnv(
-      { PATH: '/usr/bin', HOME: '/home/a', TMPDIR: '/tmp', NODE_OPTIONS: '--require ./x.js', OPENAI_API_KEY: 'k' },
-      '/chrome',
-    );
-    expect(env).toEqual({ PATH: '/usr/bin', HOME: '/home/a', TMPDIR: '/tmp', CHROME_PATH: '/chrome' });
+    const env = buildLighthouseEnv({
+      PATH: '/usr/bin',
+      HOME: '/home/a',
+      TMPDIR: '/tmp',
+      CHROME_PATH: '/chrome',
+      NODE_OPTIONS: '--require ./x.js',
+      OPENAI_API_KEY: 'k',
+    });
+    // CHROME_PATH is Node.js, so Lighthouse cannot start a browser of its own.
+    expect(env).toEqual({ PATH: '/usr/bin', HOME: '/home/a', TMPDIR: '/tmp', CHROME_PATH: process.execPath });
   });
 
   it('pins Lighthouse error reporting (Sentry upload) off on the command line', () => {
-    for (const port of [9222, undefined]) {
-      const args = buildLighthouseCliArgs('https://example.com/', ['accessibility'], port);
-      expect(args).toContain('--no-enable-error-reporting');
-      expect(args).not.toContain('--enable-error-reporting');
-    }
+    const args = buildLighthouseCliArgs('https://example.com/', ['accessibility'], 9222);
+    expect(args).toContain('--no-enable-error-reporting');
+    expect(args).not.toContain('--enable-error-reporting');
   });
 });
