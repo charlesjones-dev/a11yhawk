@@ -60,3 +60,7 @@ Chronological record of KB operations. Append-only — newest entries at the bot
 ## [2026-12-26] learn | Auto-saved: every version also gets a GitHub release, created by hand
 
 - Updated: .claude/rules/kb/tools/releases-and-publishing.md
+
+## [2026-12-26] learn | Auto-saved: an early request for the npm tarball caches a 404
+
+- Updated: .claude/rules/kb/tools/releases-and-publishing.md
