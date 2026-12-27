@@ -116,7 +116,7 @@ describe.runIf(process.env.A11YHAWK_BROWSER_TEST === '1').each([
         return redirect(res, other.url('/popup'));
       case '/frame':
         return redirect(res, other.url('/frame'));
-      case '/with-requests':
+      case '/with-requests?id=7':
         return html(
           res,
           `<script src="/script.js"></script>
@@ -212,12 +212,15 @@ describe.runIf(process.env.A11YHAWK_BROWSER_TEST === '1').each([
   }, 60_000);
 
   it('applies the same rule to subresources, iframes and popups, and keeps a header the page set itself', async () => {
-    await capture(target.url('/with-requests'));
+    await capture(target.url('/with-requests?id=7'));
 
     for (const path of ['/script.js', '/frame', '/popup']) {
       target.expectCustomHeaders(path, SENT);
       other.expectCustomHeaders(path, NOT_SENT);
     }
+    // The page address has a query, and only its origin is sent as the referrer.
+    expect(target.received('/script.js')[0]?.headers.referer).toBe(target.url('/'));
+    expect(other.received('/script.js')[0]?.headers.referer).toBe(target.url('/'));
     // The redirected script still loads and runs, and a POST keeps its type and body.
     expect(target.hasReceived('/script-ran')).toBe(true);
     target.expectCustomHeaders('/submit', SENT);

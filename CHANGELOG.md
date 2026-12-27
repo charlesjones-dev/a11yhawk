@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 > **Pre-1.0 versioning.** While a11yhawk is in `0.x`, the public API is still stabilizing: breaking changes may ride minor version bumps (for example `0.1.0` to `0.2.0`) up until `1.0.0`. Patch releases (`0.1.0` to `0.1.1`) stay backward compatible. If you depend on the API surface, pin a minor range. `1.0.0` ships once the API has stabilized against real adoption.
 
+## [Unreleased]
+
+### Security
+
+- **Requests with your custom headers send at most the page's origin as the referrer.** The path and query of the page stay out of the `Referer` header, on the request to the scan URL's origin and on every redirect that follows. A site that checks the full referrer can respond differently. Scans without header or bearer-token entries do not change.
+- **Cookie entries in `headers` are now set as `HttpOnly`.** Scripts on the scanned page can't read them. If a page's own script needs such a cookie, for example to copy a CSRF token into a request, that script now behaves as if the cookie were not there.
+- **The Markdown report escapes text from the model and the scanned page.** Markdown links, images and HTML tags in that text appear as written instead of being rendered, and each text stays on one line. Simple code spans still render as code, and a viewer can still turn a bare URL into a link. The scanned URL is now an explicit link (`<https://...>`), or code when a viewer could change it. Code blocks use a longer fence when the code contains one.
+
+### Fixed
+
+- **A very long page title no longer slows down the Markdown report.**
+
 ## [0.11.0] - 2026-12-25
 
 ### Security
