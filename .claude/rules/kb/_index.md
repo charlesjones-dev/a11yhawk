@@ -1,7 +1,7 @@
 ---
 tags: [index, meta]
 created: 2026-10-12
-last-updated: 2026-10-12
+last-updated: 2026-12-26
 ---
 
 # Knowledge base
@@ -14,6 +14,7 @@ This project keeps team knowledge in `.claude/rules/kb/` and `.claude/kb/`. Pinn
 
 ## Articles
 
+- `.claude/rules/kb/engine/egress-proxy.md`: settled decisions about the scan browser's egress proxy, such as no option for a host's own outbound proxy (egress, proxy, socks, ssrf, websocket, allow-private; loads with src/engine/egress-proxy.ts, src/engine/playwright.ts)
 - `.claude/rules/kb/engine/lighthouse.md`: Lighthouse stage design decisions (v0.2.0): dual savings formats, LHR trim, deliberate perf-run serialization, accessibility-required rule, screenshot:false constraint, browser lifecycle (lighthouse, performance, bulk-mode; loads with src/engine/lighthouse.ts, src/engine/scan.ts)
 - `.claude/rules/kb/engine/llm-providers.md`: LLM stage providers (v0.7.0): OpenRouter contract, Anthropic SDK env isolation, guarded fetch, header-only SDK timeout, fallback usage iterations, billing error shapes, tile size, test and live-check patterns (llm, anthropic, openrouter, sdk, ssrf, pricing; loads with src/engine/llm.ts, src/engine/llm*.test.ts, src/engine/request-guard.ts)
 - `.claude/rules/kb/tools/dependency-audit.md`: accepted npm audit findings (lighthouse -> Sentry -> OTel), the `audit fix --force` downgrade trap, 3-day release-age rule for new ranges, transitive-count check (dependencies, security, npm-audit, versioning, audit, vulnerabilities; loads with package.json, package-lock.json)

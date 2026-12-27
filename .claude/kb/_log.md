@@ -1,7 +1,7 @@
 ---
 tags: [log, meta]
 created: 2026-07-20
-last-updated: 2026-11-05
+last-updated: 2026-12-26
 ---
 
 # Knowledge Base Log
@@ -52,3 +52,7 @@ Chronological record of KB operations. Append-only — newest entries at the bot
 ## [2026-11-05] learn | Auto-saved: read the MCR base-image digest without docker
 
 - Updated: .claude/rules/kb/tools/releases-and-publishing.md
+
+## [2026-12-26] learn | Auto-saved: no option for a host's own outbound proxy
+
+- Created: .claude/rules/kb/engine/egress-proxy.md
