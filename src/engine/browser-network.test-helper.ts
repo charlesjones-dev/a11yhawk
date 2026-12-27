@@ -21,8 +21,8 @@ export function isConnectTimeLookup(): boolean {
   return connectTimeLookup;
 }
 
-/** Install the mapping. `extraArgs` is read at each launch. Undo with vi.restoreAllMocks(). */
-export function mapPublicAddressToLoopback(extraArgs: () => string[] = () => []): void {
+/** Install the mapping. Undo with vi.restoreAllMocks(). */
+export function mapPublicAddressToLoopback(): void {
   const connect = net.connect.bind(net) as (options: TcpNetConnectOpts) => net.Socket;
   vi.spyOn(net, 'connect').mockImplementation(((options: TcpNetConnectOpts, ...rest: unknown[]) => {
     const { lookup } = options;
@@ -46,7 +46,7 @@ export function mapPublicAddressToLoopback(extraArgs: () => string[] = () => [])
 
   const launchServer = chromium.launchServer.bind(chromium);
   vi.spyOn(chromium, 'launchServer').mockImplementation((options) => {
-    const args = [...(options?.args ?? []), ...extraArgs()];
+    const args = [...(options?.args ?? [])];
     if (!args.some((arg) => arg.startsWith('--proxy-server='))) {
       args.push('--host-resolver-rules=MAP *.test 127.0.0.1');
     }

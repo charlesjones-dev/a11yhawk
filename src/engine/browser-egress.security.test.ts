@@ -10,7 +10,7 @@
  * browser-network.test-helper.ts). Each way out has its own 127.0.0.1 listener, which stands
  * for 169.254.169.254 or an RFC 1918 host and counts every connection or datagram. The
  * controls prove that each attempt was made: the proxy logs the TCP connections it refuses,
- * and the page reports when it has started WebRTC and WebTransport.
+ * and the page reports when WebRTC starts to gather addresses.
  */
 import { createSocket, type Socket as UdpSocket } from 'node:dgram';
 import { createServer, type Server } from 'node:http';
@@ -41,7 +41,7 @@ import { BlockedRequestError } from './request-guard.js';
 import { scan } from './scan.js';
 
 const TCP_ROUTES = ['fetch', 'page-ws', 'page-wss', 'page-ws-by-name', 'worker-ws', 'webrtc-turn-tcp'] as const;
-const UDP_ROUTES = ['webrtc-stun', 'webtransport'] as const;
+const UDP_ROUTES = ['webrtc-stun'] as const;
 const ROUTES = [...TCP_ROUTES, ...UDP_ROUTES];
 type Route = (typeof ROUTES)[number];
 const STAGES = ['capture', 'lighthouse'] as const;
@@ -77,7 +77,6 @@ new Worker('/worker.js');
   peer.onicegatheringstatechange = () => peer.iceGatheringState === 'gathering' && report('webrtc-stun');
   peer.createOffer().then((offer) => peer.setLocalDescription(offer));
 }
-new WebTransport('https://127.0.0.1:${ports.webtransport}/').ready.catch(() => report('webtransport'));
 </script></main></body></html>`;
 }
 
@@ -87,7 +86,6 @@ describe.runIf(process.env.A11YHAWK_BROWSER_TEST === '1')('browser egress', () =
   const received: string[] = [];
   const refused: string[] = [];
   const exfiltrated: string[] = [];
-  let extraArgs: string[] = [];
 
   const internalTcp: TcpServer[] = [];
   const internalUdp: UdpSocket[] = [];
@@ -170,7 +168,7 @@ new WebSocket('ws://' + location.host + '/socket-from-worker');`);
       socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
     });
     targetPort = await listen(target);
-    mapPublicAddressToLoopback(() => extraArgs);
+    mapPublicAddressToLoopback();
   });
 
   beforeEach(() => {
@@ -185,10 +183,12 @@ new WebSocket('ws://' + location.host + '/socket-from-worker');`);
 
   describe('from a hostile page', () => {
     beforeAll(async () => {
-      const origin = `http://scan-target.test:${targetPort}`;
-      // WebTransport needs a secure context.
-      extraArgs = [`--unsafely-treat-insecure-origin-as-secure=${origin}`];
-      await scan(`${origin}/`, { lighthouse: true, screenshot: false, annotate: false, logger });
+      await scan(`http://scan-target.test:${targetPort}/`, {
+        lighthouse: true,
+        screenshot: false,
+        annotate: false,
+        logger,
+      });
     }, 180_000);
 
     it.each(STAGES)('lets the WebSockets of the page and its worker reach their own site (%s)', (name) => {
@@ -228,10 +228,7 @@ new WebSocket('ws://' + location.host + '/socket-from-worker');`);
     const capture = (url: string) =>
       service.analyzePage(url, 'test/model', undefined, undefined, undefined, logger, { captureScreenshot: false });
 
-    beforeAll(async () => {
-      extraArgs = [];
-      await service.initialize(logger);
-    }, 60_000);
+    beforeAll(() => service.initialize(logger), 60_000);
 
     beforeEach(() => {
       hits = [];

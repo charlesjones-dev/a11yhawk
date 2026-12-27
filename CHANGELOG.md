@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- **Scans no longer use the system's outbound proxy.** In the default posture, Chromium ignores the operating system's proxy settings and the `HTTP_PROXY` family of variables. The host needs direct outbound access and DNS for the sites it scans. Nothing changes with `allowPrivateNetworks`.
+- **Breaking: scans no longer use the system's outbound proxy.** In the default posture, Chromium ignores the operating system's proxy settings and the `HTTP_PROXY` family of variables. The host needs direct outbound access and DNS for the sites it scans. Nothing changes with `allowPrivateNetworks`.
 - **In the default posture, sites load over HTTP/2 or HTTP/1.1, never HTTP/3**, because Chromium doesn't use HTTP/3 behind a proxy.
 - Refusals that only the shared browser's guard or the proxy sees now go to the engine's `logger`, not to the `logger` of whichever scan started the browser.
 - A main page whose hostname turns out to be private while Chromium connects now fails with the non-retryable `blocked-request`.
