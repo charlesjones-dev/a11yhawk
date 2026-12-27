@@ -56,3 +56,7 @@ Chronological record of KB operations. Append-only — newest entries at the bot
 ## [2026-12-26] learn | Auto-saved: no option for a host's own outbound proxy
 
 - Created: .claude/rules/kb/engine/egress-proxy.md
+
+## [2026-12-26] learn | Auto-saved: every version also gets a GitHub release, created by hand
+
+- Updated: .claude/rules/kb/tools/releases-and-publishing.md

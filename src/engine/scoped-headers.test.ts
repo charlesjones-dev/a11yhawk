@@ -99,10 +99,12 @@ describe('installScopedHeaders', () => {
     expect(env.context.addCookies).not.toHaveBeenCalled();
   });
 
-  it('sets cookies for the target URL only', async () => {
+  it('sets HttpOnly cookies for the target URL only', async () => {
     const env = createMockContext();
     await env.install(HEADERS);
-    expect(env.context.addCookies).toHaveBeenCalledWith([{ name: 'session', value: 'secret-session', url: TARGET }]);
+    expect(env.context.addCookies).toHaveBeenCalledWith([
+      { name: 'session', value: 'secret-session', url: TARGET, httpOnly: true },
+    ]);
   });
 
   it('adds the headers to same-origin requests, as placeholders that resolve to the values', async () => {
@@ -191,5 +193,17 @@ describe('ScopedHeaders', () => {
     expect(scoped.resolve('https://two.example.com/', { 'x-api-key': one })).toEqual({});
     expect(scoped.resolve('https://one.example.com/', { 'x-api-key': two })).toEqual({});
     expect(scoped.resolve('https://two.example.com/', { 'x-api-key': two })).toEqual({ 'x-api-key': 'k1' });
+  });
+
+  it('trims the referrer to its origin on every request with a placeholder', () => {
+    const scoped = new ScopedHeaders();
+    const placeholder = scoped.add(SCOPE);
+    const headers = { Referer: 'https://app.example.com/orders?id=7', 'x-api-key': placeholder };
+
+    expect(scoped.resolve(TARGET, headers)).toEqual({ Referer: 'https://app.example.com/', 'x-api-key': 'k1' });
+    expect(scoped.resolve(OTHER, headers)).toEqual({ Referer: 'https://app.example.com/' });
+    for (const referrer of ['not a url', 'about:blank', 'blob:https://app.example.com/id']) {
+      expect(scoped.resolve(TARGET, { Referer: referrer, 'x-api-key': placeholder })).toEqual({ 'x-api-key': 'k1' });
+    }
   });
 });

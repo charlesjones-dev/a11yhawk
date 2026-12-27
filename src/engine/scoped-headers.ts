@@ -12,7 +12,8 @@
  *   and get nothing. "Same site" was ruled out on purpose: it would include
  *   hosts the caller never named (user-content subdomains, CNAMEs to third-party
  *   platforms) and would need the Public Suffix List as a dependency.
- * - Cookie entries become browser cookies set for the target URL. A `Cookie`
+ * - Cookie entries become browser cookies set for the target URL. They are
+ *   HttpOnly, so scripts on the scanned page can't read them. A `Cookie`
  *   header entry is converted the same way, because Playwright drops `cookie`
  *   from route header overrides.
  *
@@ -94,6 +95,22 @@ export function partitionScanHeaders(customHeaders: ScanHeader[]): {
   return { headers, cookies };
 }
 
+/**
+ * Reduce the Referer header, if there is one, to its origin. Playwright's header
+ * override includes Referer, and Chromium then no longer trims it on a redirect to
+ * another origin. A change on the redirect hop comes too late, because Chromium has
+ * already taken the referrer from the first request, so this applies to the request
+ * to the scan target as well.
+ */
+function trimReferrer(headers: Record<string, string>): void {
+  for (const name of Object.keys(headers)) {
+    if (name.toLowerCase() !== 'referer') continue;
+    const referrer = URL.parse(headers[name] ?? '');
+    if (referrer?.protocol === 'http:' || referrer?.protocol === 'https:') headers[name] = `${referrer.origin}/`;
+    else delete headers[name];
+  }
+}
+
 /** The headers one scan adds, and the only origin that may receive them. */
 interface HeaderScope {
   origin: string;
@@ -119,8 +136,8 @@ export class ScopedHeaders {
 
   /**
    * The headers to send with a request to `url`: placeholders become the real
-   * values on the scan target's origin and are left out on any other. Returns
-   * undefined when the request carries no placeholder.
+   * values on the scan target's origin and are left out on any other, and the
+   * referrer is trimmed. Returns undefined when the request carries no placeholder.
    */
   resolve(url: string, headers: Record<string, string>): Record<string, string> | undefined {
     let changed = false;
@@ -135,7 +152,9 @@ export class ScopedHeaders {
       const realValue = scope.headers[name.toLowerCase()];
       if (realValue !== undefined && isTargetOrigin(url, scope.origin)) resolved[name] = realValue;
     }
-    return changed ? resolved : undefined;
+    if (!changed) return undefined;
+    trimReferrer(resolved);
+    return resolved;
   }
 }
 
@@ -155,7 +174,7 @@ export async function installScopedHeaders(
   const { headers, cookies } = partitionScanHeaders(customHeaders);
 
   if (cookies.length > 0) {
-    await context.addCookies(cookies.map((cookie) => ({ ...cookie, url: targetUrl })));
+    await context.addCookies(cookies.map((cookie) => ({ ...cookie, url: targetUrl, httpOnly: true })));
   }
 
   if (Object.keys(headers).length === 0) return;
