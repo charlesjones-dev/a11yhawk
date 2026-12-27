@@ -185,6 +185,15 @@ describe('EgressProxy', () => {
     await vi.waitFor(() => expect(far.destroyed).toBe(true));
   });
 
+  it("survives an error from the host's logger", async () => {
+    warn.mockImplementationOnce(() => {
+      throw new Error('logger failed');
+    });
+    mockLookup.mockResolvedValue([{ address: '10.0.0.5', family: 4 }]);
+    expect(await new Client(proxy).connect(request('internal.test', 80))).toBe(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses UDP ASSOCIATE and BIND', async () => {
     for (const command of [2, 3]) {
       expect(await new Client(proxy).connect(request('example.test', 53, command))).toBe(7);

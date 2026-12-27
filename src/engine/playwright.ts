@@ -428,12 +428,11 @@ export class PlaywrightService {
         resolveHeaders: (url, headers) => this.scopedHeaders.resolve(url, headers),
       });
 
+      log.info('Browser server ready', { cdpPort });
       this.browser = browser;
       this.browserServer = browserServer;
       this.egressProxy = egressProxy;
       this.cdpPort = cdpPort;
-
-      log.info('Browser server ready', { cdpPort });
     } catch (error) {
       try {
         await browserServer?.close();

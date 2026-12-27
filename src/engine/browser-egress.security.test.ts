@@ -101,7 +101,9 @@ describe.runIf(process.env.A11YHAWK_BROWSER_TEST === '1')('browser egress', () =
     },
     warn(message, meta) {
       if (message === 'Blocked browser connection to a private address') {
-        refused.push(`${stage} ${TCP_ROUTES.find((name) => ports[name] === meta?.port)}`);
+        const route = TCP_ROUTES.find((name) => ports[name] === meta?.port);
+        // The fetch belongs to the request guards, so the proxy must not stand in for them.
+        refused.push(`${stage} ${route === 'fetch' ? 'fetch, by the proxy' : route}`);
       } else if (String(meta?.blockedUrl).startsWith(`http://127.0.0.1:${ports.fetch}/`)) {
         refused.push(`${stage} fetch`);
       }
@@ -160,8 +162,8 @@ new WebSocket('ws://' + location.host + '/socket-from-worker');`);
       res.writeHead(200, { 'content-type': 'text/html' });
       res.end(hostilePage(ports));
     });
-    // The page and the worker each open a WebSocket to their own public site as well, which
-    // proves that WebSockets still work.
+    // The page and the worker each open a WebSocket to their own public site as well. The
+    // upgrade request arriving here proves that the proxy lets WebSockets through.
     target.on('upgrade', (req, socket) => {
       received.push(`${stage} ${req.url}`);
       socket.on('error', () => {});

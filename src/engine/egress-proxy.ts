@@ -299,12 +299,17 @@ export class EgressProxy {
       this.failures.delete(this.failures.keys().next().value as string);
     }
 
-    if (blocked) {
-      this.log.warn('Blocked browser connection to a private address', { ...target, reason: error.message });
-    } else {
-      this.log.debug('Browser connection failed', { ...target, code });
-    }
     endWith(client, socksReply(blocked ? REPLY_NOT_ALLOWED : REPLY_GENERAL_FAILURE));
+
+    try {
+      if (blocked) {
+        this.log.warn('Blocked browser connection to a private address', { ...target, reason: error.message });
+      } else {
+        this.log.debug('Browser connection failed', { ...target, code });
+      }
+    } catch {
+      // This runs in a socket event, where an error from the host's logger would end the process.
+    }
   }
 
   /** Close the stream with the proxy, and keep an 'error' event from ending the process. */
