@@ -238,10 +238,13 @@ describe('Anthropic request', () => {
     await generate(anthropicService(), { model: 'claude-opus-5-5' });
     await generate(anthropicService(), { model: 'claude-haiku-5-5' });
     await generate(anthropicService({ refusalFallback: false }), { model: 'claude-opus-5-5' });
+    await generate(anthropicService(), { model: 'claude-sonnet-5-6' });
 
-    const [opus, haiku, optedOut] = requests;
-    expect(opus!.body.fallbacks).toBe('default');
-    expect(opus!.headers.get('anthropic-beta')).toBe('server-side-fallback-2026-07-01');
+    const [opus, haiku, optedOut, sonnet] = requests;
+    for (const request of [opus!, sonnet!]) {
+      expect(request.body.fallbacks).toBe('default');
+      expect(request.headers.get('anthropic-beta')).toBe('server-side-fallback-2026-07-01');
+    }
     for (const request of [haiku!, optedOut!]) {
       expect(request.body).not.toHaveProperty('fallbacks');
       expect(request.headers.get('anthropic-beta')).toBeNull();

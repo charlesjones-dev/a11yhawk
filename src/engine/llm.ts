@@ -351,14 +351,18 @@ const ANTHROPIC_TIMEOUT_MS = 5 * 60_000;
 /**
  * Models that accept the server-side refusal fallback (`fallbacks: "default"`). Claude Haiku
  * 5.5 has none, and older models are fallback targets rather than sources
- * (https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback).
+ * (https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback).
  */
 const REFUSAL_FALLBACK_MODELS: ReadonlySet<string> = new Set([
+  'claude-fable-5-2',
+  'claude-mythos-5-2',
   'claude-fable-5-1',
   'claude-mythos-5-1',
   'claude-fable-5',
+  'claude-opus-5-6',
   'claude-opus-5-5',
   'claude-opus-5',
+  'claude-sonnet-5-6',
   'claude-sonnet-5-5',
 ]);
 

@@ -5,7 +5,7 @@ paths:
   - 'src/engine/request-guard.ts'
 tags: [llm, anthropic, openrouter, sdk, ssrf, pricing]
 created: 2026-10-08
-last-updated: 2026-10-08
+last-updated: 2026-12-31
 ---
 
 # LLM Providers
@@ -20,7 +20,7 @@ How the LLM stage's two providers (OpenRouter via the OpenAI SDK, Anthropic via 
 - The SDK's `timeout` covers only the wait for response headers; a streamed body is untimed. The guarded fetch cuts a stream after 5 idle minutes, matching the built-in fetch's default body timeout.
 - Top-level `usage` covers only the attempt that answered; `usage.iterations` lists every attempt after a refusal fallback (`message` for declined hops, `fallback_message` for the server). The stream helper copies `iterations` from `message_delta` and relabels `model` to the fallback block's `to.model`.
 - Billing failures arrive as a 402 `billing_error`, or as a 429 whose `error.details.error_code` is `enforced_spend_limit_reached` (no `retry-after`). A spend limit the account owner sets is a 400 that only its message text identifies, so it stays non-retryable `llm-failed`; do not string-match it.
-- `REFUSAL_FALLBACK_MODELS` is an exact-ID list (Fable 5.1/5, Mythos 5.1, Opus 5.5/5, Sonnet 5.5). Haiku 5.5 has no server-side fallback. Update the list when new models ship.
+- `REFUSAL_FALLBACK_MODELS` is an exact-ID list (Fable 5.2/5.1/5, Mythos 5.2/5.1, Opus 5.6/5.5/5, Sonnet 5.6/5.5). Haiku 5.5 has no server-side fallback. A model missing from it gets no fallback and no error, so update the list when new models ship, from `supportedModels` on Anthropic's server-side fallback page.
 - Anthropic tiles are 1932 px: under 4784 visual tokens (28 px patches) and 2576 px on the high-resolution tier, so no downscaling, and under the 2000 px per-image limit for requests with more than 20 images. One request takes at most 100 images on every model. The OpenRouter tile lookup stays keyed by the model-ID prefix.
 - The SDK exports no name for the `beta.messages.stream` params; use `Parameters<Anthropic['beta']['messages']['stream']>[0]`.
 - Test the Anthropic client by partially mocking `./request-guard.js` so `createGuardedFetch` returns a mock fetch, and mock `dns/promises` so the engine runs in the default posture without network. Give canned error replies `x-should-retry: false`; a connection-error test still takes about 1.5 s for the SDK's 2 retries.
